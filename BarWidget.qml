@@ -1123,6 +1123,13 @@ BarWidget {
   // (podcast_subscriptions.json); provider.playlists doesn't carry it.
   property var podArt: ({})   // feed -> image address
   function podArtFor(feed) { return podArt[feedKey(feed)] || "" }
+  // An episode's picture: its show's cover, or else the one the feed names.
+  function episodeArt(t) {
+    var a = podArtFor(episodeFeed(t))
+    if (a !== "") return a
+    var own = t && typeof t.album_art_url === "string" ? t.album_art_url : ""
+    return /^https:\/\/[^\s"'<>\\]+$/.test(own) ? own : ""
+  }
   FileView {
     id: podSubsFile
     path: root.cliampDir + "/podcast_subscriptions.json"
@@ -4762,10 +4769,14 @@ BarWidget {
     property bool canMove: true       // with queueTools: move up / down as well as remove
     property bool queueAdd: false
     property real numWidth: Style.space(22)
+    // With a cover: it takes the number's place, the row is a little taller
+    // for it, and an episode's date moves in front of its show's name.
+    property bool showArt: false
+    property string art: ""
     signal activated()
     signal removeRequested()
     signal moveRequested(int by)
-    height: strCol.implicitHeight + Style.space(8)
+    height: Math.max(strCol.implicitHeight, showArt ? strArt.height : 0) + Style.space(8)
     // A podcast episode: its date for a number, and whether it's been heard.
     readonly property bool isEpisode: root.episodeKey(track) !== ""
     readonly property string epState: isEpisode ? root.episodeState(track) : ""
@@ -4784,14 +4795,53 @@ BarWidget {
       anchors.leftMargin: Style.space(4)
       anchors.verticalCenter: parent.verticalCenter
       width: str.numWidth
+      visible: !str.showArt
       text: str.current ? "▶" : str.isEpisode ? root.episodeDay(str.track) : str.number
       font.pixelSize: Style.font.caption
       color: str.current ? root.themeAccent : root.themeFg
       opacity: str.current ? 1 : str.epState === "played" ? 0.3 : 0.5
     }
+    Rectangle {
+      id: strArt
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+      visible: str.showArt
+      width: Style.space(38)
+      height: width
+      color: root.fgFill(0.08)
+      opacity: str.epState === "played" && !str.current ? 0.45 : 1
+
+      Label {
+        anchors.centerIn: parent
+        visible: strArtImage.status !== Image.Ready
+        text: root.sourceIcon("podcast")
+        font.pixelSize: Math.round(parent.width * 0.45)
+        opacity: 0.3
+      }
+      SizedImage {
+        id: strArtImage
+        anchors.fill: parent
+        crop: true
+        url: str.showArt ? str.art : ""
+      }
+      // The one playing.
+      Rectangle {
+        anchors.fill: parent
+        visible: str.current
+        color: Qt.rgba(0, 0, 0, 0.55)
+        Label {
+          anchors.centerIn: parent
+          text: "▶"
+          font.pixelSize: Style.font.body
+          color: "white"
+        }
+      }
+    }
     Column {
       id: strCol
-      anchors.left: strNum.right
+      anchors.left: str.showArt ? strArt.right : strNum.right
+      anchors.leftMargin: str.showArt ? Style.space(8) : 0
       anchors.right: strTail.left
       anchors.rightMargin: Style.space(6)
       anchors.verticalCenter: parent.verticalCenter
@@ -4806,7 +4856,8 @@ BarWidget {
       Label {
         width: parent.width
         visible: text !== ""
-        text: [str.note, str.track.artist || root.stationNote(str.track)].filter(function(x) { return !!x }).join(" · ")
+        text: [str.showArt && str.isEpisode ? root.episodeDay(str.track) : "", str.note, str.track.artist || root.stationNote(str.track)]
+          .filter(function(x) { return !!x }).join(" · ")
         font.pixelSize: Style.font.caption
         opacity: 0.55
       }
@@ -6677,6 +6728,9 @@ BarWidget {
                     current: modelData.path === root.currentPath
                     cursor: index === root.listCursor
                     queueAdd: true
+                    // Every show's episodes together: each with its show's cover.
+                    showArt: root.latestOpen
+                    art: root.latestOpen ? root.episodeArt(modelData) : ""
                     onActivated: root.activateListRow(ptrow.index)
                   }
                 }

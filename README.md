@@ -175,8 +175,8 @@ haven't been tested.
 - **Your shows are a wall of covers** at the top of the Shows tab. Click one
   for its episodes, or move over them with the arrow keys.
 - **Latest episodes**, above the covers, is one list of the newest episodes
-  from all your shows, newest first, with the same played marks as a show's
-  own page. It asks cliamp for each show's newest few, so the first look
+  from all your shows, newest first, each with its show's cover and the same
+  played marks as a show's own page. It asks cliamp for each show's newest few, so the first look
   takes a few seconds.
 - **Import from another app:** export your subscriptions as OPML (Pocket
   Casts: Profile, Settings, Import & Export, Export OPML), then click
