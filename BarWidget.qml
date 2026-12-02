@@ -1920,6 +1920,7 @@ BarWidget {
       return
     }
     if (isPlaying) positionAt = Date.now()
+    else idleHold.restart()
     refreshStatus()
   }
   // A new track: read it from cliamp (see nowFresh), dropdown open or not,
@@ -3349,7 +3350,23 @@ BarWidget {
   }
   readonly property real padX: Style.space(8)
 
-  implicitWidth: showLabel ? row.implicitWidth + padX * 2 : barSize
+  // The tile is in the bar only while cliamp plays. Paused, stopped or not
+  // running, it folds away after a moment (so a track change or a quick pause
+  // doesn't make the bar jump) and comes back with the music. It also shows
+  // while the dropdown is open, which hangs from it, and while the pointer is
+  // on it. "alwaysShow": true on the widget's shell.json entry keeps it.
+  readonly property bool alwaysShow: String(setting("alwaysShow", false)) === "true"
+  readonly property bool shown: alwaysShow || isPlaying || popupOpen || idleHold.running || tileMouse.containsMouse
+  Timer { id: idleHold; interval: 4000 }
+  onShownChanged: if (!shown && bar) bar.hideTooltip(root)
+
+  // Folded, it is narrowed to nothing first, then taken out of the bar's
+  // layout (a hidden widget's slot has no width or spacing).
+  visible: shown || implicitWidth > 0
+  opacity: shown ? 1 : 0
+  Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
+
+  implicitWidth: !shown ? 0 : showLabel ? row.implicitWidth + padX * 2 : barSize
   implicitHeight: barSize
 
   Behavior on implicitWidth {
@@ -3499,6 +3516,7 @@ BarWidget {
   }
 
   MouseArea {
+    id: tileMouse
     anchors.fill: parent
     hoverEnabled: true
     cursorShape: Qt.PointingHandCursor
