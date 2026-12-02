@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "cliamp.miniplayer",
+  "name": "cliamp miniplayer for omarchy",
+  "version": "1.4.0",
+  "author": "omarchy-cliamp-miniplayer-plugin contributors",
+  "description": "A miniplayer for cliamp in the Omarchy bar: album-colored dropdown with cover flip, lyrics, search and playlists for every cliamp source (Spotify, radio, podcasts, channels), queue, and full keyboard control",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "cliamp miniplayer",
+    "description": "Track, live visualizer and the current lyric line in the bar; album-colored player, tracklist, lyrics and search across cliamp's sources in the dropdown",
+    "category": "Media",
+    "allowMultiple": false
+  }
+}

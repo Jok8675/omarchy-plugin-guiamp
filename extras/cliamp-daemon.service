@@ -1,0 +1,15 @@
+[Unit]
+Description=cliamp, kept running in a hidden tmux session (cliamp miniplayer)
+After=graphical-session.target pipewire.service
+PartOf=graphical-session.target
+
+[Service]
+Type=forking
+ExecStart=/usr/bin/tmux -L cliamp -f %h/.config/cliamp/tmux.conf new-session -d -s cliamp -x 120 -y 40 /usr/bin/cliamp --provider spotify
+ExecStop=/usr/bin/tmux -L cliamp kill-server
+# Quitting cliamp with q ends the session; bring a fresh one back.
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
