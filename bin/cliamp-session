@@ -1,0 +1,66 @@
+#!/bin/bash
+# cliamp's hidden tmux session: where it keeps playing with no window open.
+# guiamp starts it by itself; nothing is installed for it.
+#
+#   cliamp-session ensure    start it, unless cliamp is already running
+#   cliamp-session restart   start cliamp afresh (after a config change)
+#   cliamp-session stop      stop it until the next ensure
+#
+# The session runs as a transient systemd user service, so it is not tied to
+# the bar, comes back two seconds after cliamp is quit with q, and ends when
+# you log out. An install from before this (setup.sh service) has a
+# cliamp-daemon.service doing the same job: where that is enabled it stays in
+# charge.
+
+here=$(cd "$(dirname "$0")" && pwd)
+unit=guiamp-cliamp.service
+old=cliamp-daemon.service
+
+old_on() { systemctl --user is-enabled --quiet "$old" 2>/dev/null; }
+loaded() { [[ $(systemctl --user show -p LoadState --value "$unit" 2>/dev/null) == loaded ]]; }
+has_session() { tmux -L cliamp has-session -t cliamp 2>/dev/null; }
+# A cliamp that answers, wherever it runs. (Not pgrep: the widget's own
+# `cliamp remote call` and `cliamp status` commands are processes named
+# cliamp too.)
+running() { timeout 3 cliamp status >/dev/null 2>&1; }
+
+start() {
+  local tmux cliamp
+  tmux=$(command -v tmux) && cliamp=$(command -v cliamp) || return 1
+  systemctl --user reset-failed "$unit" 2>/dev/null
+  systemd-run --user --quiet --collect --unit="$unit" \
+    --description="cliamp, kept running in a hidden tmux session (guiamp)" \
+    -p Type=forking -p Restart=always -p RestartSec=2 \
+    -p PartOf=graphical-session.target \
+    "$tmux" -L cliamp -f "$here/tmux.conf" new-session -d -s cliamp -x 120 -y 40 "$cliamp" --provider spotify
+}
+
+case "${1:-}" in
+  ensure)
+    if old_on; then
+      has_session || systemctl --user start "$old"
+    elif loaded || has_session || running; then
+      # Ours and running (or about to restart), or cliamp is open in a
+      # terminal of your own: nothing to do.
+      :
+    else
+      start
+    fi
+    ;;
+  restart)
+    if old_on; then systemctl --user restart "$old"
+    elif loaded; then systemctl --user restart "$unit"
+    elif has_session || running; then
+      # A cliamp of your own: not ours to restart.
+      exit 1
+    else start
+    fi
+    ;;
+  stop)
+    if loaded; then systemctl --user stop "$unit"; fi
+    ;;
+  *)
+    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac

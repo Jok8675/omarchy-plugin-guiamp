@@ -89,14 +89,23 @@ You need [Omarchy](https://omarchy.org) with shell plugins (built and tested on
 4.5) and [cliamp](https://github.com/bjarneo/cliamp), which does the playing.
 Everything else the plugin uses already comes with Omarchy: `curl` and
 ImageMagick for covers and their colors, `systemd-inhibit` and `gdbus` to pause
-before sleep, `notify-send`, and `tmux` and `jq` for the optional extras.
+before sleep, `notify-send`, `tmux` to keep cliamp playing in the background,
+and `jq` for `setup.sh podcasts`.
 
 ```bash
 omarchy plugin add https://github.com/Jok8675/omarchy-plugin-guiamp.git --enable
 ```
 
-When it asks where to put it in the bar, beside the clock works well. Play
-something in cliamp and the track shows up in the bar. Click it.
+When it asks where to put it in the bar, beside the clock works well. That's
+the whole setup:
+
+- **cliamp starts by itself** and keeps playing in the background, with no
+  window to leave open (see [cliamp in the background](#cliamp-in-the-background)).
+- **Click the note in the bar** to open the player, and search for something
+  to play.
+- **The player asks once** whether to add its two
+  [desktop shortcuts](#keyboard-shortcuts). Nothing in your Hyprland config
+  is touched unless you say yes.
 
 Radio, podcasts and cliamp's own channels work straight away. Spotify (Premium
 only) is set up from the player: see [Connecting Spotify](#connecting-spotify).
@@ -174,8 +183,8 @@ Hold a key that opens something (the player's shortcut, <kbd>L</kbd> or
 
 | Keys | Does |
 |---|---|
-| <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open or close the player (needs `./setup.sh keys`) |
-| <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open straight to search (needs `./setup.sh keys`) |
+| <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open or close the player, from anywhere |
+| <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open straight to search, from anywhere |
 | <kbd>Space</kbd> | play / pause |
 | <kbd>←</kbd> <kbd>→</kbd> | seek 5 seconds |
 | <kbd>N</kbd> <kbd>P</kbd> or <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> | next / previous track |
@@ -206,26 +215,39 @@ In lists and search:
 | <kbd>Ctrl</kbd> <kbd>O</kbd> | import podcasts (Shows tab) |
 | <kbd>M</kbd> / <kbd>Shift</kbd> <kbd>M</kbd> | mark an episode played / it and all older ones |
 
-## Optional extras
-
-From the plugin's folder, `~/.config/omarchy/plugins/jok.guiamp`:
+The two <kbd>Super</kbd> shortcuts work anywhere on the desktop, so they
+live in your Hyprland config. The player offers to add them the first time it opens: **Add
+shortcuts** puts them in `~/.config/hypr/bindings.lua` (keeping a backup of
+the file), **Not now** leaves it alone and doesn't ask again. To add or remove
+them later, from the plugin's folder (`~/.config/omarchy/plugins/jok.guiamp`):
 
 ```bash
-./setup.sh keys      # add the two desktop shortcuts (backs up ~/.config/hypr/bindings.lua first)
-./setup.sh service   # keep cliamp playing in the background
-./setup.sh all       # both
-./setup.sh remove    # undo both
-./setup.sh podcasts <file.opml>   # import podcasts without opening the player
+./setup.sh keys      # add the two desktop shortcuts
+./setup.sh remove    # take them out again
 ```
 
-The script changes nothing until you run it. `keys` backs up `bindings.lua`
-before adding to it. `service` installs a systemd user unit and a tmux config
-for it; if you already have files by those names, they are kept as `.bak`
-copies.
+## cliamp in the background
 
-`service` runs cliamp in a hidden session that starts with your desktop, so
-closing cliamp's window doesn't stop the music. To really quit, press
-<kbd>q</kbd> in cliamp; the service starts a fresh one a moment later.
+guiamp runs cliamp in a hidden session, so the music doesn't need a window:
+
+- It starts when the bar loads, and again whenever you open the player and
+  cliamp isn't running. If cliamp is already open in a terminal of your own,
+  that one is used and left alone.
+- **Open cliamp** in the player (or <kbd>O</kbd>) shows that same cliamp in a
+  terminal. Closing the terminal doesn't stop the music.
+- Quit cliamp with <kbd>q</kbd> and a fresh one is back two seconds later.
+  To stop it until you next use the player, run `bin/cliamp-session stop`
+  from the plugin's folder. It ends by itself when you log out.
+- Nothing is installed for this: the session is a temporary systemd user
+  service (`guiamp-cliamp`) that exists only while it runs.
+- To look after cliamp yourself instead, set `"background": false` (see
+  [Settings](#settings)).
+
+If you installed the background service with an earlier version's
+`./setup.sh service`, it keeps doing this job and guiamp leaves it in charge.
+`./setup.sh remove` takes it out, and guiamp takes over from then on.
+
+## Setup and settings
 
 ### Connecting Spotify
 
@@ -233,11 +255,12 @@ Pick **Spotify** in the player's source row. If cliamp doesn't have it yet, or
 has been signed out, the player offers **Set up Spotify** or **Sign in to
 Spotify**.
 
-With the background service, that one button does everything: it turns Spotify
-on in cliamp's config (backing the file up), restarts cliamp and opens
-Spotify's sign-in page in your browser. Restarting cliamp stops the music and
-clears the queue, and the button says so first. Without the service, the
-player turns Spotify on and tells you the rest.
+That one button does everything: it turns Spotify on in cliamp's config
+(backing the file up), restarts cliamp and opens Spotify's sign-in page in
+your browser. Restarting cliamp stops the music and clears the queue, and the
+button says so first. If cliamp is running in a terminal of your own instead
+of guiamp's background session, the player turns Spotify on and tells you the
+rest.
 
 A new sign-in uses the Spotify app built into cliamp, which everyone on cliamp
 shares. Spotify rate-limits it at times, and your lists can then take a few
@@ -250,7 +273,7 @@ These go on the widget's entry in the bar layout in
 `~/.config/omarchy/shell.json`, then `omarchy restart shell`:
 
 ```json
-{ "id": "jok.guiamp", "lyrics": false, "maxWidth": 300, "colors": "theme", "alwaysShow": true }
+{ "id": "jok.guiamp", "lyrics": false, "maxWidth": 300, "colors": "theme", "alwaysShow": true, "background": false }
 ```
 
 | Setting | Default | What it does |
@@ -258,6 +281,7 @@ These go on the widget's entry in the bar layout in
 | `lyrics` | `true` | Whether the bar starts out showing lyric lines. <kbd>T</kbd> in the player switches, and that choice wins from then on |
 | `maxWidth` | `220` | The widest the track title gets in the bar, in pixels. Lyric lines also use free space beside the widget |
 | `alwaysShow` | `false` | Keep the track's name in the bar while paused, instead of folding the widget down to its note |
+| `background` | `true` | Whether guiamp starts cliamp itself and keeps it running in the background. With `false`, you run cliamp |
 | `colors` | `"album"` | What the player's colors start as: `"album"` or `"theme"`. <kbd>C</kbd> switches, and that choice wins from then on |
 
 ### From scripts
@@ -267,6 +291,13 @@ omarchy-shell shell toggle jok.guiamp                # open or close the player
 omarchy-shell jok.guiamp search                      # open straight to search
 omarchy-shell jok.guiamp isOpen                      # "true" or "false"
 omarchy-shell jok.guiamp importOpml /full/path.opml  # import podcasts
+```
+
+And from the plugin's folder, without opening the player:
+
+```bash
+./setup.sh podcasts <file.opml>   # import podcasts
+bin/cliamp-session restart        # start cliamp afresh
 ```
 
 ## Privacy
@@ -285,7 +316,8 @@ omarchy-shell jok.guiamp importOpml /full/path.opml  # import podcasts
 
 | Problem | Fix |
 |---|---|
-| Nothing in the bar | Make sure cliamp is running, and that the widget is on: `omarchy plugin enable jok.guiamp` |
+| Nothing in the bar | Make sure the widget is on: `omarchy plugin enable jok.guiamp` |
+| Only the note, and the player says nothing is playing | Nothing is playing yet: open the player and search. If the lists stay empty, cliamp isn't running: check that `cliamp` and `tmux` are installed, then reopen the player |
 | No Spotify results or tracklist | cliamp isn't signed in to Spotify. Run `cliamp` and choose Spotify, or `cliamp spotify reset` to sign in again |
 | A source is missing from the picker | The picker lists the sources cliamp has set up. Add one with `cliamp setup`, then reopen the player |
 | The cover doesn't flip | Only albums and podcast episodes have a back; radio and channels don't |
@@ -294,7 +326,9 @@ omarchy-shell jok.guiamp importOpml /full/path.opml  # import podcasts
 ## Uninstall
 
 ```bash
-~/.config/omarchy/plugins/jok.guiamp/setup.sh remove   # only if you used the extras
+cd ~/.config/omarchy/plugins/jok.guiamp
+./setup.sh remove          # the desktop shortcuts, if you added them
+bin/cliamp-session stop    # the background cliamp (or it ends when you log out)
 omarchy plugin remove jok.guiamp
 rm -rf ~/.local/state/jok.guiamp ~/.cache/jok.guiamp   # its saved state and cover cache
 ```

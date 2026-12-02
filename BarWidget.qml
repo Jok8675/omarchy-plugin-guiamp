@@ -248,12 +248,78 @@ BarWidget {
     refreshSoon.restart()
   }
 
-  // bin/cliamp-open, shipped with the plugin.
-  readonly property string openScript: decodeURIComponent(String(Qt.resolvedUrl("bin/cliamp-open")).replace(/^[a-z]+:\/\//, ""))
+  // ---- cliamp in the background ---------------------------------------------
+  //
+  // cliamp plays from a hidden tmux session, so no window has to stay open
+  // for the music. The widget starts that session itself (bin/cliamp-session)
+  // when the bar loads and when the dropdown opens with no cliamp around;
+  // cliamp already running in a terminal is left alone. Once started the
+  // session looks after itself (it comes back when cliamp is quit, and ends
+  // at logout), so a session stopped by hand stays stopped until the widget
+  // is used again. "background": false on the widget's shell.json entry
+  // turns this off.
+  function pluginFile(rel) { return decodeURIComponent(String(Qt.resolvedUrl(rel)).replace(/^[a-z]+:\/\//, "")) }
+  readonly property string openScript: pluginFile("bin/cliamp-open")
+  readonly property string sessionScript: pluginFile("bin/cliamp-session")
+  readonly property string setupScript: pluginFile("setup.sh")
+  readonly property bool background: String(setting("background", true)) !== "false"
+  function ensureCliamp() {
+    if (background && !player) Quickshell.execDetached([sessionScript, "ensure"])
+  }
+  // A moment after loading, once the settings and cliamp's player are in.
+  Timer { id: ensureSoon; interval: 3000; running: true; onTriggered: root.ensureCliamp() }
 
   function openCliamp() {
     close()
-    Quickshell.execDetached([root.openScript])
+    Quickshell.execDetached(background ? [root.openScript] : [root.openScript, "plain"])
+  }
+
+  // ---- desktop shortcuts, offered once ---------------------------------------
+  //
+  // Super + Alt + M (open, hold to peek) and Super + Ctrl + Alt + M (search)
+  // live in ~/.config/hypr/bindings.lua, which is the user's file: the
+  // dropdown asks once, and "Add shortcuts" runs `setup.sh keys` (it backs
+  // the file up first). The answer is kept in <stateDir>/shortcuts.
+  property bool bindsKnown: false      // Hyprland's shortcuts have been read
+  property var keysTaken: []           // what else already uses those keys
+  property string keysAnswer: ""       // "", "later" or "added"
+  property bool keysAnswerRead: false
+  property string keysAddState: ""     // "", "working" or "failed"
+  readonly property bool offerKeys: keysAnswerRead && keysAnswer === "" && bindsKnown && globalKeys.length === 0
+  function answerKeys(v) {
+    keysAnswer = v
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/shortcuts"', "sh", stateDir, v])
+  }
+  function addKeys() {
+    if (keysAdd.running) return
+    keysAddState = "working"
+    keysAdd.running = true
+  }
+  FileView {
+    id: keysAnswerFile
+    path: root.stateDir + "/shortcuts"
+    printErrors: false
+    // Each monitor's bar has its own copy of the widget: they follow the file.
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      var v = String(text()).trim()
+      if (v === "later" || v === "added") root.keysAnswer = v
+      root.keysAnswerRead = true
+    }
+    onLoadFailed: root.keysAnswerRead = true
+  }
+  Process {
+    id: keysAdd
+    command: ["bash", root.setupScript, "keys"]
+    onExited: function(code) {
+      if (code !== 0) { root.keysAddState = "failed"; return }
+      root.keysAddState = ""
+      root.answerKeys("added")
+      if (!bindsProc.running) bindsProc.running = true
+      Quickshell.execDetached(["notify-send", "-a", "cliamp", "Shortcuts added",
+        "Super + Alt + M opens the player (hold it to peek). Super + Ctrl + Alt + M opens search."])
+    }
   }
 
   // 3:07, or 1:19:05 past an hour (podcast episodes).
@@ -353,13 +419,13 @@ BarWidget {
   //
   // cliamp signs in to Spotify on its own screen: started on Spotify while
   // signed out, it shows "Sign in to Spotify. Press Enter", and Enter opens
-  // Spotify's page in the browser. With the background service (setup.sh
-  // service) that screen lives in a tmux session the widget can reach, so
-  // the button here does it all: turns Spotify on in cliamp's config if it
-  // isn't, restarts the service (which opens on Spotify), presses Enter
-  // there, and waits for the sign-in to land. Without the service it turns
-  // Spotify on and says what is left to do in cliamp. Other services that
-  // need a sign-in are pointed at cliamp.
+  // Spotify's page in the browser. In the background session (see "cliamp
+  // in the background") that screen is one the widget can reach, so the
+  // button here does it all: turns Spotify on in cliamp's config if it
+  // isn't, restarts cliamp (which opens on Spotify), presses Enter there,
+  // and waits for the sign-in to land. With cliamp in a terminal of the
+  // user's own it turns Spotify on and says what is left to do in cliamp.
+  // Other services that need a sign-in are pointed at cliamp.
   property var needsSignIn: ({})   // source -> true, once cliamp has said so
   property string setupState: ""   // "", working, waiting, manual, done, failed
   property int setupTries: 0
@@ -399,8 +465,7 @@ BarWidget {
       + '  if [ -f "$conf" ]; then cp "$conf" "$conf.bak.$(date +%s)" || exit 1; fi\n'
       + '  printf "\\n[spotify]\\n" >> "$conf" || exit 1\n'
       + 'fi\n'
-      + 'systemctl --user is-enabled --quiet cliamp-daemon.service 2>/dev/null || { echo manual; exit 0; }\n'
-      + 'systemctl --user restart cliamp-daemon.service || { echo manual; exit 0; }\n'
+      + '[ -n "$1" ] && "$1" restart || { echo manual; exit 0; }\n'
       + 'i=0\n'
       + 'while [ $i -lt 60 ]; do\n'
       + '  if tmux -L cliamp capture-pane -p -t cliamp 2>/dev/null | grep -q "Sign in to Spotify"; then\n'
@@ -411,7 +476,7 @@ BarWidget {
       + '  fi\n'
       + '  i=$((i+1)); sleep 0.25\n'
       + 'done\n'
-      + 'echo manual']
+      + 'echo manual', "sh", root.background ? root.sessionScript : ""]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -1799,10 +1864,14 @@ BarWidget {
     try { list = root.cleanJson(JSON.parse(String(raw || ""))) } catch (e) { return }
     if (!Array.isArray(list)) return
     var mods = [[64, "Super"], [4, "Ctrl"], [8, "Alt"], [1, "Shift"]]
-    var out = []
+    var out = [], taken = []
     for (var i = 0; i < list.length; i++) {
       var b = list[i]
       var desc = String(b && b.description || "")
+      // Something else on the keys the shortcuts would take (see offerKeys).
+      if (b && !b.mouse && !b.release && String(b.key).toUpperCase() === "M" && (b.modmask === 72 || b.modmask === 76)
+          && !/^guiamp\b/i.test(desc))
+        taken.push({ keys: b.modmask === 72 ? "Super + Alt + M" : "Super + Ctrl + Alt + M", what: desc.slice(0, 60) })
       if (!/^guiamp\b/i.test(desc) || b.mouse || !b.key) continue
       var caps = []
       for (var m = 0; m < mods.length; m++) if (b.modmask & mods[m][0]) caps.push(mods[m][1])
@@ -1815,6 +1884,8 @@ BarWidget {
       out.push({ k: caps, d: label })
     }
     globalKeys = out
+    keysTaken = taken
+    bindsKnown = true
   }
 
   Process {
@@ -1921,6 +1992,9 @@ BarWidget {
   onPopupOpenChanged: {
     popupOpenedAt = popupOpen ? Date.now() : 0
     if (popupOpen) {
+      ensureCliamp()
+      // Not asked about the desktop shortcuts yet: see whether they're there.
+      if (keysAnswer === "" && !bindsProc.running) bindsProc.running = true
       loadSources()
       loadSubs()
       loadFavs()
@@ -3607,7 +3681,7 @@ BarWidget {
   readonly property string coverSource: artFile !== "" && artFileUrl === artUrl ? "file://" + artFile : artUrl
 
   onArtUrlChanged: fetchArt()
-  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); progressFile.reload(); podFile.reload() }
+  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); progressFile.reload(); podFile.reload(); keysAnswerFile.reload() }
 
   function fetchArt() {
     var url = String(artUrl || "")
@@ -5171,6 +5245,59 @@ BarWidget {
           foreground: root.themeFg
           accent: root.themeAccent
           onClicked: root.openCliamp()
+        }
+      }
+
+      // Asked once: the desktop shortcuts (see offerKeys).
+      Column {
+        width: parent.width
+        visible: root.offerKeys
+        spacing: Style.space(8)
+
+        PanelSeparator { foreground: root.themeFg }
+        Label {
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.WordWrap
+          elide: Text.ElideNone
+          font.pixelSize: Style.font.bodySmall
+          text: root.keysAddState === "working" ? "Adding the shortcuts…"
+            : root.keysAddState === "failed" ? "The shortcuts couldn't be added. Run ./setup.sh keys in the plugin's folder to see why."
+            : "Add keyboard shortcuts?"
+        }
+        Label {
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.WordWrap
+          elide: Text.ElideNone
+          visible: root.keysAddState === ""
+          font.pixelSize: Style.font.caption
+          opacity: 0.6
+          // Key names stay whole on a line (no-break spaces).
+          text: ("Super + Alt + M opens the player from anywhere, Super + Ctrl + Alt + M its search. ".replace(/ \+ /g, "\u00A0+\u00A0")
+            + (root.keysTaken.length > 0
+              ? root.keysTaken.map(function(t) {
+                  return t.keys.replace(/ \+ /g, "\u00A0+\u00A0") + " already does something else" + (t.what ? " (" + t.what + ")" : "")
+                }).join(". ") + ". "
+              : "")
+            + "They go in ~/.config/hypr/bindings.lua, and a backup of it is kept.")
+        }
+        Row {
+          anchors.horizontalCenter: parent.horizontalCenter
+          spacing: Style.space(8)
+          visible: root.keysAddState !== "working"
+
+          DropButton {
+            bordered: true
+            fontSize: Style.font.bodySmall
+            text: root.keysAddState === "failed" ? "Try again" : root.keysTaken.length > 0 ? "Add anyway" : "Add shortcuts"
+            onClicked: root.addKeys()
+          }
+          DropButton {
+            fontSize: Style.font.bodySmall
+            text: "Not now"
+            onClicked: { root.keysAddState = ""; root.answerKeys("later") }
+          }
         }
       }
       }

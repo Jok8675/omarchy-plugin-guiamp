@@ -1,20 +1,24 @@
 #!/bin/bash
 # Show cliamp in a terminal, or focus that terminal if it's already open.
 #
-# With the optional background service (see setup.sh), cliamp lives in a
-# hidden tmux session: this attaches to it, and closing the terminal only
-# detaches, so the music keeps playing. Without the service it just runs
-# cliamp in a terminal.
+# cliamp lives in a hidden tmux session (see cliamp-session): this attaches
+# to it, and closing the terminal only detaches, so the music keeps playing.
+# With "plain" as its argument (the widget's "background": false setting), or
+# when cliamp is already running in a terminal of your own, it just runs or
+# focuses cliamp there.
 
-if systemctl --user is-enabled --quiet cliamp-daemon.service 2>/dev/null; then
-  if ! tmux -L cliamp has-session -t cliamp 2>/dev/null; then
-    systemctl --user start cliamp-daemon.service
-    for _ in $(seq 1 30); do
-      tmux -L cliamp has-session -t cliamp 2>/dev/null && break
-      sleep 0.1
-    done
-  fi
-  exec omarchy-launch-or-focus-tui --app-id=org.omarchy.cliamp tmux -L cliamp attach-session -t cliamp
+here=$(cd "$(dirname "$0")" && pwd)
+has_session() { tmux -L cliamp has-session -t cliamp 2>/dev/null; }
+
+if [[ ${1:-} != plain ]] && ! has_session; then
+  "$here/cliamp-session" ensure
+  for _ in $(seq 1 30); do
+    has_session && break
+    sleep 0.1
+  done
 fi
 
+if has_session; then
+  exec omarchy-launch-or-focus-tui --app-id=org.omarchy.cliamp tmux -L cliamp attach-session -t cliamp
+fi
 exec omarchy-launch-or-focus-tui --app-id=org.omarchy.cliamp cliamp

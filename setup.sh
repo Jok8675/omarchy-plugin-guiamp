@@ -1,54 +1,19 @@
 #!/bin/bash
-# Optional extras for guiamp. The bar widget works without them.
+# guiamp from the terminal. The player does all of this itself (it asks about
+# the shortcuts the first time it opens, and imports podcasts from its Shows
+# tab); these are the same things for scripts and for undoing them.
 #
-#   ./setup.sh service    keep cliamp running in the background, so closing
-#                         its window doesn't stop the music
-#   ./setup.sh keys       add keyboard shortcuts to ~/.config/hypr/bindings.lua
-#   ./setup.sh all        both
-#   ./setup.sh remove     undo both
+#   ./setup.sh keys       add the keyboard shortcuts to ~/.config/hypr/bindings.lua
+#   ./setup.sh remove     take the shortcuts out again (and the background
+#                         service an older version of this script installed)
 #   ./setup.sh podcasts <file.opml>
 #                         subscribe cliamp to every show in an OPML export
 #                         (Pocket Casts, Apple Podcasts, AntennaPod, ...)
 
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
 bindings="$HOME/.config/hypr/bindings.lua"
 marker="-- guiamp"
 end_marker="-- end guiamp"
-
-# Write stdin to file $1. A file already there with other contents is one of
-# yours: it is kept beside it as a .bak copy, never overwritten unseen.
-put_file() {
-  local dest=$1 new
-  new=$(mktemp)
-  cat >"$new"
-  if [[ -f $dest ]] && ! cmp -s "$new" "$dest"; then
-    cp -p "$dest" "$dest.bak.$(date +%s)"
-    echo "Kept the $dest you already had as a .bak copy."
-  fi
-  install -m 644 "$new" "$dest"
-  rm -f "$new"
-}
-
-install_service() {
-  for tool in tmux cliamp; do
-    command -v "$tool" >/dev/null || { echo "needs $tool"; exit 1; }
-  done
-  mkdir -p "$HOME/.config/cliamp" "$HOME/.config/systemd/user"
-  put_file "$HOME/.config/cliamp/tmux.conf" <"$here/extras/tmux.conf"
-  # The unit names /usr/bin; point it at wherever tmux and cliamp really are
-  # (cliamp is often in ~/.local/bin).
-  sed -e "s#/usr/bin/tmux#$(command -v tmux)#g" -e "s#/usr/bin/cliamp#$(command -v cliamp)#g" \
-    "$here/extras/cliamp-daemon.service" | put_file "$HOME/.config/systemd/user/cliamp-daemon.service"
-  systemctl --user daemon-reload
-  systemctl --user enable cliamp-daemon.service
-  if pgrep -u "$USER" -x cliamp >/dev/null; then
-    echo "Service enabled. cliamp is already running, so it takes over the next time you log in (or quit cliamp and run: systemctl --user start cliamp-daemon)."
-  else
-    systemctl --user start cliamp-daemon.service
-    echo "Service enabled and started."
-  fi
-}
 
 # Take the shortcuts out of bindings.lua: everything between the markers, or
 # the two lines that followed the marker before there was an end marker.
@@ -82,11 +47,12 @@ KEYS
 }
 
 remove_all() {
+  # Before guiamp ran cliamp itself, `setup.sh service` installed this unit.
   if [[ -f $HOME/.config/systemd/user/cliamp-daemon.service ]]; then
     systemctl --user disable --now cliamp-daemon.service || true
     rm -f "$HOME/.config/systemd/user/cliamp-daemon.service" "$HOME/.config/cliamp/tmux.conf"
     systemctl --user daemon-reload
-    echo "Service removed."
+    echo "Old background service removed."
   fi
   if [[ -f $bindings ]] && grep -qxF -e "$marker" "$bindings"; then
     cp "$bindings" "$bindings.bak.$(date +%s)"
@@ -204,9 +170,7 @@ import_podcasts() {
 }
 
 case "${1:-}" in
-  service) install_service ;;
   keys) install_keys ;;
-  all) install_service; install_keys ;;
   remove) remove_all ;;
   podcasts) import_podcasts "${2:-}" ;;
   *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
