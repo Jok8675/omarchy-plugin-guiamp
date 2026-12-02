@@ -58,7 +58,7 @@ in the colors of the album cover.
   <tr>
     <td align="center" width="33%"><img src="docs/player.png" alt="The player on The Clash's London Calling: a neutral dark background with the cover's green and pink"></td>
     <td align="center" width="33%"><img src="docs/album-at-peace.png" alt="The player on Propagandhi's At Peace: a dark navy background with a periwinkle border and progress bar from the painting's sky"></td>
-    <td align="center" width="33%"><img src="docs/album-morbid-stuff.png" alt="The player on PUP's Morbid Stuff: an olive background with the cover's yellow-green"></td>
+    <td align="center" width="33%"><img src="docs/album-a-lesson-in-the-abuse.png" alt="The player on The Menzingers' A Lesson In The Abuse Of Information Technology: a dark olive background with the cover's mustard yellow"></td>
   </tr>
 </table>
 
