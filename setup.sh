@@ -1,5 +1,5 @@
 #!/bin/bash
-# Optional extras for cliamp miniplayer. The bar widget works without them.
+# Optional extras for guiamp. The bar widget works without them.
 #
 #   ./setup.sh service    keep cliamp running in the background, so closing
 #                         its window doesn't stop the music
@@ -13,8 +13,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bindings="$HOME/.config/hypr/bindings.lua"
-marker="-- cliamp miniplayer"
-end_marker="-- end cliamp miniplayer"
+marker="-- guiamp"
+end_marker="-- end guiamp"
 
 install_service() {
   for tool in tmux cliamp; do
@@ -58,9 +58,9 @@ install_keys() {
   cat >> "$bindings" <<KEYS
 
 $marker
-o.bind_hold("SUPER + ALT + M", "cliamp miniplayer", { panel = "cliamp.miniplayer" },
-  nil, "omarchy-shell -q cliamp.miniplayer release")
-o.bind("SUPER + CTRL + ALT + M", "cliamp search", "omarchy-shell cliamp.miniplayer search")
+o.bind_hold("SUPER + ALT + M", "guiamp", { panel = "jok.guiamp" },
+  nil, "omarchy-shell -q jok.guiamp release")
+o.bind("SUPER + CTRL + ALT + M", "guiamp search", "omarchy-shell jok.guiamp search")
 $end_marker
 KEYS
   hyprctl reload >/dev/null 2>&1 || true

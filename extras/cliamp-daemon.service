@@ -1,5 +1,5 @@
 [Unit]
-Description=cliamp, kept running in a hidden tmux session (cliamp miniplayer)
+Description=cliamp, kept running in a hidden tmux session (guiamp)
 After=graphical-session.target pipewire.service
 PartOf=graphical-session.target
 

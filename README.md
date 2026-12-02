@@ -1,4 +1,4 @@
-# cliamp miniplayer for Omarchy
+# guiamp
 
 **Your music, one click from the Omarchy bar.**
 
@@ -215,7 +215,7 @@ or shows.
 
 ## Optional extras
 
-From the plugin's folder, `~/.config/omarchy/plugins/cliamp.miniplayer`:
+From the plugin's folder, `~/.config/omarchy/plugins/jok.guiamp`:
 
 ```bash
 ./setup.sh keys      # add the two keyboard shortcuts below
@@ -262,7 +262,7 @@ Three settings go on the widget's entry in the bar layout in
 `~/.config/omarchy/shell.json`, then `omarchy restart shell`:
 
 ```json
-{ "id": "cliamp.miniplayer", "lyrics": false, "maxWidth": 300, "colors": "theme" }
+{ "id": "jok.guiamp", "lyrics": false, "maxWidth": 300, "colors": "theme" }
 ```
 
 | Setting | Default | What it does |
@@ -290,7 +290,7 @@ Only your list of shows comes across; which episodes you'd played stays in the
 old app. cliamp remembers where you stop from here on.
 
 From a script or a terminal, the same import is
-`omarchy-shell cliamp.miniplayer importOpml /full/path/to/podcasts.opml`, or
+`omarchy-shell jok.guiamp importOpml /full/path/to/podcasts.opml`, or
 `./setup.sh podcasts podcasts.opml` from the plugin's folder (that one works
 without the player).
 
@@ -353,17 +353,17 @@ the Shows tab, and stars the station picked (in the Stations tab or search
 results) or the one playing; in the Shows tab, <kbd>Ctrl</kbd> <kbd>O</kbd>
 imports an OPML file.
 
-**From scripts:** `omarchy-shell cliamp.miniplayer search` opens to search,
-`omarchy-shell shell toggle cliamp.miniplayer` opens or closes the player,
-`omarchy-shell cliamp.miniplayer isOpen` says whether it is open, and
-`omarchy-shell cliamp.miniplayer importOpml <full path>` imports podcasts.
+**From scripts:** `omarchy-shell jok.guiamp search` opens to search,
+`omarchy-shell shell toggle jok.guiamp` opens or closes the player,
+`omarchy-shell jok.guiamp isOpen` says whether it is open, and
+`omarchy-shell jok.guiamp importOpml <full path>` imports podcasts.
 
 ## Privacy and how it works
 
 - The widget talks to cliamp on your machine, through cliamp's control socket and
   MPRIS. It never signs in to anything itself; Spotify goes through cliamp.
 - Album covers are downloaded once per track (https only, up to 10 MB and 15
-  seconds, saved at 640 px at most) into `~/.cache/cliamp.miniplayer`, keeping the
+  seconds, saved at 640 px at most) into `~/.cache/jok.guiamp`, keeping the
   50 most recent. The colors are read from them with ImageMagick.
 - Radio and podcast searches are cliamp's own: the widget asks cliamp, and cliamp
   looks them up.
@@ -371,7 +371,7 @@ imports an OPML file.
   (the default), that happens for each song as it starts, player open or not.
 - Recent searches, favorite stations cliamp can't keep itself, and which
   podcast episodes you've marked played stay on your machine, in
-  `~/.local/state/cliamp.miniplayer`. Listening positions are read from
+  `~/.local/state/jok.guiamp`. Listening positions are read from
   cliamp's own `podcast_progress.json`.
 - Track details (album, cover, station) come from `cliamp status`, which is always
   about the current track. cliamp's MPRIS data can keep the last song's album and
@@ -386,7 +386,7 @@ imports an OPML file.
 
 | Problem | Fix |
 |---|---|
-| Nothing in the bar | Make sure cliamp is running, and that the widget is on: `omarchy plugin enable cliamp.miniplayer` |
+| Nothing in the bar | Make sure cliamp is running, and that the widget is on: `omarchy plugin enable jok.guiamp` |
 | No Spotify results or tracklist | cliamp isn't signed in to Spotify. Run `cliamp` and choose Spotify, or `cliamp spotify reset` to sign in again |
 | A source is missing from the picker | The picker lists the sources cliamp has set up. Add one with `cliamp setup`, then reopen the player |
 | The cover doesn't flip | Only albums (Spotify) and podcast episodes have a back; radio and channels don't |
@@ -395,8 +395,8 @@ imports an OPML file.
 ## Uninstall
 
 ```bash
-~/.config/omarchy/plugins/cliamp.miniplayer/setup.sh remove   # only if you used the extras
-omarchy plugin remove cliamp.miniplayer
+~/.config/omarchy/plugins/jok.guiamp/setup.sh remove   # only if you used the extras
+omarchy plugin remove jok.guiamp
 ```
 
 ## Credits

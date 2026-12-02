@@ -22,7 +22,7 @@ import qs.Commons as Commons
 // here: whatever sources cliamp has set up (see "sources" below).
 BarWidget {
   id: root
-  moduleName: "cliamp.miniplayer"
+  moduleName: "jok.guiamp"
 
   // ---- player ------------------------------------------------------------
 
@@ -175,7 +175,7 @@ BarWidget {
     if (!volumeSend.running) volumeSend.start()
   }
 
-  // omarchy-shell cliamp.miniplayer search: open the dropdown straight to search
+  // omarchy-shell jok.guiamp search: open the dropdown straight to search
   // (bound to SUPER + CTRL + ALT + M). Again while searching closes it.
   function openToSearch() {
     if (popupOpen && searchOpen) { close(); return }
@@ -184,15 +184,15 @@ BarWidget {
   }
 
   ShellIpc {
-    target: "cliamp.miniplayer"
+    target: "jok.guiamp"
     function search() { root.openToSearch() }
     function toggle() { root.popupOpen = !root.popupOpen }
-    // omarchy-shell cliamp.miniplayer isOpen: "true" while the dropdown is open.
+    // omarchy-shell jok.guiamp isOpen: "true" while the dropdown is open.
     function isOpen(): string { return root.popupOpen ? "true" : "false" }
     // The open/close hotkey's release (see ~/.config/hypr/bindings.lua): a
     // hold past keysPeekMs was a peek, so the dropdown closes again.
     function release() { root.peekRelease() }
-    // omarchy-shell cliamp.miniplayer importOpml /path/to/podcasts.opml
+    // omarchy-shell jok.guiamp importOpml /path/to/podcasts.opml
     function importOpml(path: string): void { root.importFile(path) }
   }
 
@@ -1285,7 +1285,7 @@ BarWidget {
   // its Stations list ("c:N", the Nth station of a list that changes over
   // time) or on a favorite ("f:" + its stream URL). cliamp can't favorite a
   // station found by search (or near you), so those stars are kept here
-  // instead, in ~/.local/state/cliamp.miniplayer/radio-favorites.json. Both
+  // instead, in ~/.local/state/jok.guiamp/radio-favorites.json. Both
   // kinds head the Stations tab together, and any station can be starred:
   // in the list, in search results, or the one playing.
   property var radioFavs: ({})   // cliamp's: stream URL -> true
@@ -1740,7 +1740,7 @@ BarWidget {
   // starts at keysPairX of the width, its description after the widest
   // second key in the section.
   readonly property real keysPairX: 0.55
-  readonly property var bindLabels: ({ "cliamp miniplayer": "Open · hold to peek", "cliamp search": "Search" })
+  readonly property var bindLabels: ({ "guiamp": "Open · hold to peek", "guiamp search": "Search" })
 
   function parseBinds(raw) {
     var list
@@ -2497,7 +2497,7 @@ BarWidget {
     return o
   }
   // The mark on songs queued here, kept in the track's own details.
-  readonly property string queuedTag: "miniplayer.queued"
+  readonly property string queuedTag: "guiamp.queued"
   function taggedTrack(t) {
     var o = bareTrack(t), m = {}
     if (o.provider_meta && typeof o.provider_meta === "object") for (var k in o.provider_meta) m[k] = o.provider_meta[k]
@@ -2668,9 +2668,9 @@ BarWidget {
   // Shown under the empty search box, each source with its own. A query
   // counts once something from its results is used (played, or an album or
   // artist opened), so half-typed queries never land here. Kept in
-  // ~/.local/state/cliamp.miniplayer as [{ q, s }] (plain strings, from
+  // ~/.local/state/jok.guiamp as [{ q, s }] (plain strings, from
   // before sources, are Spotify's).
-  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/cliamp.miniplayer"
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/jok.guiamp"
   readonly property int recentMax: 8
   property var recentSearches: []   // every source's, newest first
   readonly property var shownRecents: recentSearches.filter(function(r) { return r.s === root.searchSource }).slice(0, recentMax)
@@ -3538,11 +3538,11 @@ BarWidget {
 
   // ---- album-art theme ---------------------------------------------------
   //
-  // The cover is downloaded once per track into ~/.cache/cliamp.miniplayer (https
+  // The cover is downloaded once per track into ~/.cache/jok.guiamp (https
   // only, 10 MB and 15 s at most, JPEG, PNG, WebP or GIF, saved at 640 px at
   // most, newest 50 kept) so its colors can be read.
 
-  readonly property string cacheDir: (Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")) + "/cliamp.miniplayer"
+  readonly property string cacheDir: (Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")) + "/jok.guiamp"
   property string artFile: ""
   property string artFileUrl: ""   // the cover URL artFile was saved from
   // What the dropdown shows: the downloaded copy once it's saved for this
