@@ -85,7 +85,7 @@ tracklist, all without opening a window.
 2. **Add the plugin:**
 
    ```bash
-   omarchy plugin add https://github.com/Jok8675/omarchy-cliamp-miniplayer-plugin.git --enable
+   omarchy plugin add https://github.com/Jok8675/omarchy-plugin-guiamp.git --enable
    ```
 
    When it asks where to put it in the bar, beside the clock works well.
