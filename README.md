@@ -52,6 +52,19 @@ in the colors of the album cover.
   </tr>
 </table>
 
+<p align="center"><b>Your podcasts</b></p>
+
+<table align="center">
+  <tr>
+    <td align="center" width="33%"><img src="docs/podcasts.png" alt="The Shows tab: a Latest episodes row above a wall of the covers of subscribed podcasts, three to a row, each with its name"></td>
+    <td align="center" width="33%"><img src="docs/latest-episodes.png" alt="Latest episodes: the newest episodes from every subscribed show in one list, each with its show's cover, date, show name and length"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Your shows</b></td>
+    <td align="center"><b>Latest episodes</b></td>
+  </tr>
+</table>
+
 <p align="center"><b>Every album sets its own colors</b></p>
 
 <table align="center">
