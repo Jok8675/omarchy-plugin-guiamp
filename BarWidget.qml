@@ -100,7 +100,15 @@ BarWidget {
     : mprisTrusted && player ? (player.trackArtUrl || "") : ""
   readonly property bool hasTrack: title !== ""
   readonly property bool isPlaying: !!player && !!player.isPlaying
-  readonly property bool showLabel: hasTrack && !root.vertical
+  // The track's name is in the bar only while cliamp plays. Paused or
+  // stopped, the tile folds down to its note after a moment (so a track
+  // change or a quick pause doesn't make the bar jump) and opens out again
+  // with the music, or while the dropdown is open. "alwaysShow": true on the
+  // widget's shell.json entry keeps the name there.
+  readonly property bool alwaysShow: String(setting("alwaysShow", false)) === "true"
+  readonly property bool labelOn: alwaysShow || isPlaying || popupOpen || idleHold.running
+  Timer { id: idleHold; interval: 4000 }
+  readonly property bool showLabel: hasTrack && !root.vertical && labelOn
 
   // ---- pause on lock -----------------------------------------------------
   // Music never plays behind the lock screen. Whatever plugin draws the lock,
@@ -3253,7 +3261,11 @@ BarWidget {
   Timer { id: roomTimer; interval: 400; onTriggered: root.measureRoom() }
   // Neighbours come and go (an update icon, the tray): look again now and then.
   Timer { interval: 5000; repeat: true; running: root.barLyricsLive; onTriggered: root.measureRoom() }
+  // Folded down to the note there is no label to measure from: the last
+  // measure stands, and it is taken again once the label is back and settled.
+  onShowLabelChanged: if (showLabel && lyrics.length > 0 && barLyrics) roomTimer.restart()
   function measureRoom() {
+    if (!showLabel) return
     var room = 0
     try {
       var win = root.Window.contentItem
@@ -3350,23 +3362,7 @@ BarWidget {
   }
   readonly property real padX: Style.space(8)
 
-  // The tile is in the bar only while cliamp plays. Paused, stopped or not
-  // running, it folds away after a moment (so a track change or a quick pause
-  // doesn't make the bar jump) and comes back with the music. It also shows
-  // while the dropdown is open, which hangs from it, and while the pointer is
-  // on it. "alwaysShow": true on the widget's shell.json entry keeps it.
-  readonly property bool alwaysShow: String(setting("alwaysShow", false)) === "true"
-  readonly property bool shown: alwaysShow || isPlaying || popupOpen || idleHold.running || tileMouse.containsMouse
-  Timer { id: idleHold; interval: 4000 }
-  onShownChanged: if (!shown && bar) bar.hideTooltip(root)
-
-  // Folded, it is narrowed to nothing first, then taken out of the bar's
-  // layout (a hidden widget's slot has no width or spacing).
-  visible: shown || implicitWidth > 0
-  opacity: shown ? 1 : 0
-  Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
-
-  implicitWidth: !shown ? 0 : showLabel ? row.implicitWidth + padX * 2 : barSize
+  implicitWidth: showLabel ? row.implicitWidth + padX * 2 : barSize
   implicitHeight: barSize
 
   Behavior on implicitWidth {
@@ -3516,7 +3512,6 @@ BarWidget {
   }
 
   MouseArea {
-    id: tileMouse
     anchors.fill: parent
     hoverEnabled: true
     cursorShape: Qt.PointingHandCursor

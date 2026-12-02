@@ -96,9 +96,7 @@ omarchy plugin add https://github.com/Jok8675/omarchy-plugin-guiamp.git --enable
 ```
 
 When it asks where to put it in the bar, beside the clock works well. Play
-something in cliamp and the track shows up in the bar. Click it. With nothing
-playing the widget stays out of the bar; `omarchy-shell shell toggle jok.guiamp`
-or the [hotkeys](#keyboard-shortcuts) open the player then.
+something in cliamp and the track shows up in the bar. Click it.
 
 Radio, podcasts and cliamp's own channels work straight away. Spotify (Premium
 only) is set up from the player: see [Connecting Spotify](#connecting-spotify).
@@ -112,10 +110,10 @@ only) is set up from the player: see [Connecting Spotify](#connecting-spotify).
   titles only.
 - Click opens the player, right-click plays or pauses, middle-click skips,
   scroll changes the volume.
-- The widget is in the bar only while something plays. A few seconds after
-  a pause or the end of the queue it folds away, and it comes back with the
-  music. The hotkeys open the player either way. To keep it in the bar all
-  the time, set `alwaysShow` (see [Settings](#settings)).
+- While nothing plays the widget is only its note. A few seconds after a
+  pause or the end of the queue the track's name folds away, and it comes
+  back with the music. To keep the name in the bar while paused, set
+  `alwaysShow` (see [Settings](#settings)).
 
 ## Sources
 
@@ -257,7 +255,7 @@ These go on the widget's entry in the bar layout in
 |---|---|---|
 | `lyrics` | `true` | Whether the bar starts out showing lyric lines. <kbd>T</kbd> in the player switches, and that choice wins from then on |
 | `maxWidth` | `220` | The widest the track title gets in the bar, in pixels. Lyric lines also use free space beside the widget |
-| `alwaysShow` | `false` | Keep the widget in the bar while nothing plays, instead of folding it away |
+| `alwaysShow` | `false` | Keep the track's name in the bar while paused, instead of folding the widget down to its note |
 | `colors` | `"album"` | What the player's colors start as: `"album"` or `"theme"`. <kbd>C</kbd> switches, and that choice wins from then on |
 
 ### From scripts
