@@ -2,13 +2,32 @@
 
 **Your music, one click from the Omarchy bar.**
 
-A bar widget for the [cliamp](https://github.com/bjarneo/cliamp) terminal music
-player. The playing track sits in the bar; click it and a small player drops down,
-colored to match the album you're listening to. Search Spotify, tune in to
-internet radio, play a podcast, read the lyrics, flip the cover for the
-tracklist, all without opening a window.
+guiamp puts the [cliamp](https://github.com/bjarneo/cliamp) terminal music
+player in your Omarchy bar. The playing track sits beside the clock with a live
+visualizer and the lyric being sung. Click it and a small player drops down,
+in the colors of the album cover.
 
-<p align="center"><img src="docs/bar.gif" width="560" alt="The bar widget: a note, the live visualizer and the playing track, next to the clock"></p>
+<p align="center"><img src="docs/bar-lyrics.gif" width="640" alt="Lyrics in the bar: each lyric line of The Clash's Lost in the Supermarket drops in beside the visualizer as the last one falls out"></p>
+
+## Highlights
+
+- **Lyrics as they're sung,** in the bar and in the player. Click a line to
+  jump to it.
+- **Album colors.** The player takes its colors from the cover, or from your
+  Omarchy theme if you prefer (<kbd>C</kbd>). Light themes work too.
+- **Flip the cover** to see the album's tracklist.
+- **Search everything cliamp plays:** Spotify, internet radio, podcasts,
+  SoundCloud, Mixcloud, your own files. <kbd>Tab</kbd> switches source.
+- **Play now, or queue it.** A song from search plays right away and your
+  album carries on after it. <kbd>Shift</kbd> <kbd>Enter</kbd> queues it to
+  play next.
+- **Podcasts:** subscribe, see what you've played and how much is left, and
+  import your shows from another app.
+- **Live radio** with favorites, the song on air and a LIVE timer.
+- **All of it from the keyboard.** Hold <kbd>?</kbd> in the player to peek at
+  every shortcut.
+- **Quiet when you're away.** Music pauses when the screen locks and before
+  the laptop sleeps.
 
 <table align="center">
   <tr>
@@ -17,9 +36,9 @@ tracklist, all without opening a window.
     <td align="center" width="33%"><img src="docs/search.png" alt="Search results for Propagandhi on Spotify, with the source picker under the search box"></td>
   </tr>
   <tr>
-    <td align="center"><b>The player</b><br><sub>Cover, progress, the current lyric line and the controls.</sub></td>
-    <td align="center"><b>Flip the cover</b><br><sub>The back of the sleeve is the album's tracklist.</sub></td>
-    <td align="center"><b>Search any source</b><br><sub>Spotify, radio, podcasts: <kbd>Tab</kbd> switches.</sub></td>
+    <td align="center"><b>The player</b></td>
+    <td align="center"><b>Flip the cover</b></td>
+    <td align="center"><b>Search any source</b></td>
   </tr>
   <tr>
     <td align="center"><img src="docs/lyrics.gif" alt="Holding L shows the full lyrics; letting go hides them"></td>
@@ -27,13 +46,13 @@ tracklist, all without opening a window.
     <td align="center"><img src="docs/radio.png" alt="Radio Paradise playing: the station's name, the song it's playing, and a pulsing LIVE mark"></td>
   </tr>
   <tr>
-    <td align="center"><b>Lyrics</b><br><sub>Tap <kbd>L</kbd> to toggle, hold to peek.</sub></td>
-    <td align="center"><b>Keybinds cheatsheet</b><br><sub>Tap <kbd>?</kbd> to toggle, hold to peek.</sub></td>
-    <td align="center"><b>Live radio</b><br><sub>The station, what it's playing, and how long you've listened.</sub></td>
+    <td align="center"><b>Lyrics</b> (<kbd>L</kbd>)</td>
+    <td align="center"><b>Shortcuts</b> (<kbd>?</kbd>)</td>
+    <td align="center"><b>Live radio</b></td>
   </tr>
 </table>
 
-<p align="center"><b>Every album sets its own colors</b><br><sub>The same player on three covers (Nord theme).</sub></p>
+<p align="center"><b>Every album sets its own colors</b></p>
 
 <table align="center">
   <tr>
@@ -41,224 +60,179 @@ tracklist, all without opening a window.
     <td align="center" width="33%"><img src="docs/album-renegades.png" alt="The player on Rage Against The Machine's Renegades: a blue border and progress bar from the cover"></td>
     <td align="center" width="33%"><img src="docs/album-morbid-stuff.png" alt="The player on PUP's Morbid Stuff: an olive background with the cover's yellow-green"></td>
   </tr>
-  <tr>
-    <td align="center"><sub>London Calling</sub></td>
-    <td align="center"><sub>Renegades</sub></td>
-    <td align="center"><sub>Morbid Stuff</sub></td>
-  </tr>
 </table>
 
-<p align="center"><b>Or it wears your theme</b><br><sub>Press <kbd>C</kbd> to color the player by your Omarchy theme instead, light themes included.</sub></p>
+<p align="center"><b>Or it wears your theme</b></p>
 
 <table align="center">
   <tr>
-    <td align="center" width="33%"><img src="docs/theme-white.png" alt="The player in the White theme: white background, black text, grey accents"></td>
-    <td align="center" width="33%"><img src="docs/theme-tokyo-night.png" alt="The player in the Tokyo Night theme: dark blue with a periwinkle accent"></td>
-    <td align="center" width="33%"><img src="docs/theme-gruvbox.png" alt="The player in the Gruvbox theme: dark grey with a teal accent"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>White</sub></td>
-    <td align="center"><sub>Tokyo Night</sub></td>
-    <td align="center"><sub>Gruvbox</sub></td>
-  </tr>
-  <tr>
+    <td align="center"><img src="docs/theme-white.png" alt="The player in the White theme: white background, black text, grey accents"></td>
+    <td align="center"><img src="docs/theme-tokyo-night.png" alt="The player in the Tokyo Night theme: dark blue with a periwinkle accent"></td>
+    <td align="center"><img src="docs/theme-gruvbox.png" alt="The player in the Gruvbox theme: dark grey with a teal accent"></td>
     <td align="center"><img src="docs/theme-catppuccin.png" alt="The player in the Catppuccin theme: dark navy with a light blue accent"></td>
     <td align="center"><img src="docs/theme-rose-pine.png" alt="The player in the Rose Pine theme: a cream background with dark text and a teal accent"></td>
     <td align="center"><img src="docs/theme-matte-black.png" alt="The player in the Matte Black theme: near-black with an orange accent"></td>
   </tr>
   <tr>
+    <td align="center"><sub>White</sub></td>
+    <td align="center"><sub>Tokyo Night</sub></td>
+    <td align="center"><sub>Gruvbox</sub></td>
     <td align="center"><sub>Catppuccin</sub></td>
     <td align="center"><sub>Rose Pine</sub></td>
     <td align="center"><sub>Matte Black</sub></td>
   </tr>
 </table>
 
-> Unofficial. A community plugin made for [Omarchy](https://omarchy.org); not
-> affiliated with Omarchy, 37signals, cliamp or Spotify.
+## Install
 
-## Quick start
+You need [Omarchy](https://omarchy.org) with shell plugins (built and tested on
+4.5) and [cliamp](https://github.com/bjarneo/cliamp).
 
-1. **Get cliamp.** Install [cliamp](https://github.com/bjarneo/cliamp). Radio,
-   podcasts and cliamp's own channels work straight away. Spotify (Premium
-   only) can be set up from the player itself: see
-   [Connecting Spotify](#connecting-spotify).
-2. **Add the plugin:**
+```bash
+omarchy plugin add https://github.com/Jok8675/omarchy-plugin-guiamp.git --enable
+```
 
-   ```bash
-   omarchy plugin add https://github.com/Jok8675/omarchy-plugin-guiamp.git --enable
-   ```
+When it asks where to put it in the bar, beside the clock works well. Play
+something in cliamp and the track shows up in the bar. Click it.
 
-   When it asks where to put it in the bar, beside the clock works well.
-3. **Play something in cliamp.** The track shows up in the bar. Click it.
+Radio, podcasts and cliamp's own channels work straight away. Spotify (Premium
+only) is set up from the player: see [Connecting Spotify](#connecting-spotify).
 
-That's all you need. The [optional extras](#optional-extras) add keyboard shortcuts
-and keep the music going after you close cliamp's window.
+## In the bar
 
-## What it does
+<p align="center"><img src="docs/bar.gif" width="560" alt="The bar widget: a note, the live visualizer and the playing track, next to the clock"></p>
 
-### In the bar
+- The playing track with a live visualizer. While a song plays, the lyric
+  being sung takes the title's place. Press <kbd>T</kbd> in the player for
+  titles only.
+- Click opens the player, right-click plays or pauses, middle-click skips,
+  scroll changes the volume.
 
-- **The playing track,** with a small live visualizer that settles when you
-  pause. For a podcast it's the show's name; the episode is
-  in the tooltip and the player.
-- **Lyrics as they're sung.** While a song plays, its current line takes the
-  title's place: each new line drops in as the last one falls out, and a line
-  too long for the bar slides along to its end. Lyrics spread into whatever
-  free space the bar has beside the widget; `maxWidth` only limits titles
-  (and lyrics when there is no room). The title comes back between
-  verses and when you pause. Rather see titles only? Press <kbd>T</kbd> in the
-  player (or the button on the lyrics sheet) to switch; it remembers.
-- **Mouse:** click to open the player, right-click to play or pause, middle-click
-  to skip, scroll to change the volume.
-- **Quiet when you're away.** Music pauses when the screen locks and before the
-  laptop sleeps, so it never plays on the lock screen or starts up when you open
-  the lid.
+## Sources
 
-<p align="center"><img src="docs/bar-lyrics.gif" width="560" alt="Lyrics in the bar: each lyric line of The Clash's Lost in the Supermarket drops in beside the visualizer as the last one falls out"></p>
-
-### In the player
-
-- **Album colors.** Each cover gets its own theme, taken from the art and kept
-  true to it: muted paintings stay muted, a bright logo stays bright, and
-  black-and-white covers stay black and white. It follows your Omarchy theme:
-  dark on a dark theme, and on a light theme the same colors on a light
-  background with dark text. With no cover it's the theme's own colors, with
-  its accent as the border. Prefer your theme's colors all the time? Press
-  <kbd>C</kbd> (or the palette button) to switch between the album's colors
-  and your theme's; it remembers.
-- **Flip the cover** to see the album's tracklist. Click a track to play the
-  album from there.
-- **Lyrics.** The current line sits under the progress bar. Click it to see all
-  of them, following the song; click any line to jump there. On the radio,
-  lyrics follow a song that starts while you listen (one already playing when
-  you tune in shows them without following), and station IDs and ads get none.
-- **Search** for artists, songs and albums. An artist opens to their popular
-  songs and albums; an album opens to its tracklist. Click the album or artist
-  name in the player to go straight to them. Your recent searches wait under
-  the empty search box, each source with its own.
-- **Play, or add to the queue.** A track picked in an album or a playlist
-  plays that album or playlist from there. A song picked from search plays
-  right away, and what you were listening to carries on after it. To let the
-  current track finish first, add the song to the queue instead: hover a
-  track and click the add button, or press <kbd>Shift</kbd> <kbd>Enter</kbd>
-  on it. Queued songs play next, in the order you added them, show right
-  under the playing track in the Queue tab, leave the queue once played, and
-  stay queued when you start another album.
-- **Queue and playlists.** See what's coming up, jump to a track, reorder or
-  remove tracks. Browse a source's library and play any of it.
-- **The usual controls:** play, pause, seek, shuffle, repeat, and a volume slider
-  that changes only cliamp, not the rest of your system.
-- **Everything works from the keyboard.** See [Keyboard shortcuts](#keyboard-shortcuts).
-
-### Every cliamp source
-
-The player works with every source cliamp has set up, not just Spotify. A row of
-source buttons sits under the search box and at the top of the playlists sheet;
-click one or press <kbd>Tab</kbd> to switch. They start on whatever is playing.
-<kbd>Tab</kbd> on the player itself opens the next source's playlists, stations
-or shows.
+The player works with every source cliamp has set up. Source buttons sit under
+the search box and at the top of the playlists sheet; click one or press
+<kbd>Tab</kbd>.
 
 | Source | Search finds | The playlists sheet shows |
 |---|---|---|
 | **Spotify** | artists, songs and albums | your playlists, liked songs and saved albums |
-| **Radio** | stations, by name, genre or country | your favorites, stations near you, cliamp radio, and the most popular stations |
+| **Radio** | stations, by name, genre or country | your favorites, stations near you, and the most popular stations |
 | **Podcasts** | shows, which open to their episodes | your subscriptions, then the top shows |
 | **cliamp radio** | (not searchable) | cliamp's free music channels: Lofi, Synthwave, … |
 | **Local** | your music files | cliamp's own playlists, like Recently Played |
 | **SoundCloud** | tracks | trending and genre lists |
-| **Mixcloud** | shows and mixes | discover and music-style lists, then recent shows under **Albums** |
+| **Mixcloud** | shows and mixes | discover lists and recent shows |
 
-- **Radio plays in one click,** and shows the station, the song it's playing,
-  and a pulsing **LIVE** mark with how long you've been listening in place of
-  the progress bar.
-- **Favorite stations:** star any station, in the Stations tab, in search
-  results, or the one playing (the ☆ beside its name), or press <kbd>Ctrl</kbd>
-  <kbd>S</kbd>. Favorites are listed first in the Stations tab, and play in one
-  click. Stations from cliamp's own list become cliamp favorites (they show in
-  cliamp too); cliamp can't keep stations found by search, so the player keeps
-  those itself.
-- **Podcasts:** a show opens to its episodes, newest first with their dates;
-  older ones load as you scroll, however many the feed has. An episode plays
-  on its own: at its end it is marked played and playback stops. Flip the
-  cover (or press <kbd>B</kbd>) for the show's latest episodes; long episodes
-  show hours (1:19:05).
-- **Played, started, new.** An episode you've started says how much is left
-  ("21 min left"); one you've finished is dimmed with a check. Click the
-  circle on a row (or press <kbd>M</kbd>) to mark it played or not;
-  <kbd>Shift</kbd> <kbd>M</kbd> marks it and every older episode, and
-  **Mark all played** does a whole show. **Hide played** leaves only what's
-  left to hear. cliamp remembers where you stopped; the marks are the
-  player's own, so cliamp's screen doesn't show them.
-- **Subscribe to shows** with the button next to a show, in search results, the
-  Shows tab or on its page (or <kbd>Ctrl</kbd> <kbd>S</kbd>). They're saved in
-  cliamp and listed first in the
-  Shows tab. Coming from Pocket Casts or another podcast app? **Import** in the
-  Shows tab brings them all over: see [Bring your podcasts](#bring-your-podcasts).
-- **You always know where it's playing from:** the footer says so
-  ("Spotify · 13 of 19", "Radio · Live", "Podcasts · Ep. 727"), and so does the
-  bar's tooltip for anything that isn't Spotify.
-- **Any other cliamp source** (Tidal, Qobuz, YouTube Music, Bandcamp, Navidrome,
-  Jellyfin, Plex, Emby, …) shows up in the picker on its own once you add it to
-  cliamp, with its own icon, search, playlists, and an **Albums** section where
-  the service lists albums. SoundCloud and Mixcloud need no account: add
-  `[soundcloud]` or `[mixcloud]` with `enabled = true` to
-  `~/.config/cliamp/config.toml` and restart cliamp. Beyond the sources in the
-  table, these go through the same cliamp calls but haven't been tested.
+SoundCloud and Mixcloud need no account: add `[soundcloud]` or `[mixcloud]`
+with `enabled = true` to `~/.config/cliamp/config.toml` and restart cliamp.
+Other cliamp sources (Tidal, Qobuz, YouTube Music, Bandcamp, Navidrome,
+Jellyfin, Plex, Emby, …) appear in the picker once you add them to cliamp, but
+haven't been tested.
 
-## Requirements
+## Playing and the queue
 
-- [Omarchy](https://omarchy.org) with shell plugins (built and tested on 4.5).
-- [cliamp](https://github.com/bjarneo/cliamp). Spotify is optional: without it,
-  radio, podcasts and cliamp's channels still work.
-- `curl`, ImageMagick, `tmux`, `systemd-inhibit` and `gdbus`. These come with
-  Omarchy.
+- **A track in an album or playlist** plays that album or playlist from there.
+- **A song from search** plays right away, and what you were listening to
+  carries on after it.
+- **Add to queue** with the button on a hovered track, or <kbd>Shift</kbd>
+  <kbd>Enter</kbd>. Queued songs play next in the order you added them, leave
+  the queue once played, and stay queued when you start another album.
+- **The Queue tab** (<kbd>Q</kbd>) shows what's coming, with queued songs right
+  under the playing one. Jump to a track, reorder or remove.
+
+## Podcasts and radio
+
+- **Episodes** are listed newest first; older ones load as you scroll. One you've
+  started says how much is left, one you've finished gets a check.
+  <kbd>M</kbd> marks an episode played or not, <kbd>Shift</kbd> <kbd>M</kbd>
+  marks it and every older one. **Hide played** leaves only what's left to
+  hear.
+- **Subscribe** with the button beside a show, or <kbd>Ctrl</kbd> <kbd>S</kbd>.
+- **Import from another app:** export your subscriptions as OPML (Pocket
+  Casts: Profile, Settings, Import & Export, Export OPML), then click
+  **Import** in the Shows tab, or press <kbd>Ctrl</kbd> <kbd>O</kbd>. Shows
+  you already follow are skipped. Only the list of shows comes across, not
+  which episodes you had played.
+- **Radio** shows the station, the song on air and how long you've listened.
+  Star a station (or <kbd>Ctrl</kbd> <kbd>S</kbd>) and it's listed first in the
+  Stations tab.
+
+## Keyboard shortcuts
+
+Hold a key that opens something (the player's shortcut, <kbd>L</kbd> or
+<kbd>?</kbd>) and it shows only while you hold it. Tap it to keep it open.
+
+| Keys | Does |
+|---|---|
+| <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open or close the player (needs `./setup.sh keys`) |
+| <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open straight to search (needs `./setup.sh keys`) |
+| <kbd>Space</kbd> | play / pause |
+| <kbd>←</kbd> <kbd>→</kbd> | seek 5 seconds |
+| <kbd>N</kbd> <kbd>P</kbd> or <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> | next / previous track |
+| <kbd>↑</kbd> <kbd>↓</kbd> | volume (cliamp's only, not your system's) |
+| <kbd>S</kbd> / <kbd>R</kbd> | shuffle / repeat |
+| <kbd>F</kbd> | flip the cover to the tracklist |
+| <kbd>L</kbd> | lyrics |
+| <kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>F</kbd> | search |
+| <kbd>A</kbd> / <kbd>B</kbd> | the artist's page / the album's or show's page |
+| <kbd>Q</kbd> / <kbd>Y</kbd> | the queue / the source's playlists, stations or shows |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd> <kbd>Tab</kbd> | next / previous source |
+| <kbd>C</kbd> | colors: the album's, or your theme's |
+| <kbd>T</kbd> | the bar shows lyrics, or titles only |
+| <kbd>O</kbd> | open cliamp |
+| <kbd>?</kbd> | all shortcuts |
+| <kbd>Esc</kbd> | go back, then close |
+
+In lists and search:
+
+| Keys | Does |
+|---|---|
+| <kbd>↑</kbd> <kbd>↓</kbd> | pick a row |
+| <kbd>Enter</kbd> | play or open it |
+| <kbd>Shift</kbd> <kbd>Enter</kbd> | add it to the queue |
+| <kbd>Shift</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | move a track in the queue |
+| <kbd>Del</kbd> | remove a track from the queue, or forget a recent search |
+| <kbd>Ctrl</kbd> <kbd>S</kbd> | subscribe to the show, or star the station |
+| <kbd>Ctrl</kbd> <kbd>O</kbd> | import podcasts (Shows tab) |
+| <kbd>M</kbd> / <kbd>Shift</kbd> <kbd>M</kbd> | mark an episode played / it and all older ones |
 
 ## Optional extras
 
 From the plugin's folder, `~/.config/omarchy/plugins/jok.guiamp`:
 
 ```bash
-./setup.sh keys      # add the two keyboard shortcuts below
+./setup.sh keys      # add the two desktop shortcuts (backs up ~/.config/hypr/bindings.lua first)
 ./setup.sh service   # keep cliamp playing in the background
 ./setup.sh all       # both
 ./setup.sh remove    # undo both
-./setup.sh podcasts <file.opml>   # import podcasts without the player (see below)
+./setup.sh podcasts <file.opml>   # import podcasts without opening the player
 ```
 
-**`keys`** adds two shortcuts to `~/.config/hypr/bindings.lua` (it backs the file
-up first): <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>M</kbd> opens the player and
-<kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>M</kbd> opens it straight to
-search.
-
-**`service`** runs cliamp in a hidden background session that starts with your
-desktop. Opening cliamp from the player shows that same cliamp, and closing its
-window doesn't stop the music. To really quit, press <kbd>q</kbd> in cliamp; the
-service starts a fresh one a moment later.
+`service` runs cliamp in a hidden session that starts with your desktop, so
+closing cliamp's window doesn't stop the music. To really quit, press
+<kbd>q</kbd> in cliamp; the service starts a fresh one a moment later.
 
 ### Connecting Spotify
 
 Pick **Spotify** in the player's source row. If cliamp doesn't have it yet, or
-has been signed out, the player says so and offers **Set up Spotify** or
-**Sign in to Spotify**.
+has been signed out, the player offers **Set up Spotify** or **Sign in to
+Spotify**.
 
-With the background service (`./setup.sh service`) that one button does it all:
-it turns Spotify on in cliamp's config (backing the file up), restarts cliamp,
-starts the sign-in, and Spotify's page opens in your browser. Approve it there
-and the player tells you when it's connected. Restarting cliamp stops the music
-and clears the queue, and the button says so first.
-
-Without the service, the player turns Spotify on and tells you the rest:
-restart cliamp, choose Spotify there and press Enter.
+With the background service, that one button does everything: it turns Spotify
+on in cliamp's config (backing the file up), restarts cliamp and opens
+Spotify's sign-in page in your browser. Restarting cliamp stops the music and
+clears the queue, and the button says so first. Without the service, the
+player turns Spotify on and tells you the rest.
 
 A new sign-in uses the Spotify app built into cliamp, which everyone on cliamp
 shares. Spotify rate-limits it at times, and your lists can then take a few
-minutes to appear; the player tells you when that is happening. A Spotify
-client ID of your own avoids it: see
+minutes to appear. A client ID of your own avoids that: see
 [cliamp's Spotify docs](https://github.com/bjarneo/cliamp/blob/main/docs/spotify.md).
 
 ### Settings
 
-Three settings go on the widget's entry in the bar layout in
+These go on the widget's entry in the bar layout in
 `~/.config/omarchy/shell.json`, then `omarchy restart shell`:
 
 ```json
@@ -267,120 +241,30 @@ Three settings go on the widget's entry in the bar layout in
 
 | Setting | Default | What it does |
 |---|---|---|
-| `lyrics` | `true` | Whether the bar starts out showing the current lyric line while a song plays. <kbd>T</kbd> in the player switches, and that choice wins from then on |
-| `maxWidth` | `220` | The widest the track (or lyric line) gets in the bar, in pixels |
-| `colors` | `"album"` | What the player's colors start as: `"album"` or `"theme"`. <kbd>C</kbd> in the player switches, and that choice wins from then on |
+| `lyrics` | `true` | Whether the bar starts out showing lyric lines. <kbd>T</kbd> in the player switches, and that choice wins from then on |
+| `maxWidth` | `220` | The widest the track title gets in the bar, in pixels. Lyric lines also use free space beside the widget |
+| `colors` | `"album"` | What the player's colors start as: `"album"` or `"theme"`. <kbd>C</kbd> switches, and that choice wins from then on |
 
-### Bring your podcasts
+### From scripts
 
-Most podcast apps can export your subscriptions as an OPML file, and the player
-imports it for you:
+```bash
+omarchy-shell shell toggle jok.guiamp                # open or close the player
+omarchy-shell jok.guiamp search                      # open straight to search
+omarchy-shell jok.guiamp isOpen                      # "true" or "false"
+omarchy-shell jok.guiamp importOpml /full/path.opml  # import podcasts
+```
 
-1. **Export it.** In **Pocket Casts**: Profile, then Settings, then Import &
-   Export, then **Export OPML** (menu names vary a little between versions).
-   Apple Podcasts, Overcast, AntennaPod and most others have an OPML export too.
-2. **Import it.** Open the player's Shows tab (<kbd>Y</kbd>, then
-   <kbd>Tab</kbd> to Podcasts), click **Import** (or <kbd>Ctrl</kbd>
-   <kbd>O</kbd>) and pick the file.
+## Privacy
 
-A bar shows how far along it is ("Importing 7 of 10"), and you get a
-notification when it's done, so you can close the player meanwhile. Shows you
-already follow are skipped, and a feed cliamp can't read is listed, not fatal.
-Only your list of shows comes across; which episodes you'd played stays in the
-old app. cliamp remembers where you stop from here on.
-
-From a script or a terminal, the same import is
-`omarchy-shell jok.guiamp importOpml /full/path/to/podcasts.opml`, or
-`./setup.sh podcasts podcasts.opml` from the plugin's folder (that one works
-without the player).
-
-## Keyboard shortcuts
-
-**Hold to peek:** hold a key that opens something (the player's shortcut,
-<kbd>L</kbd> or <kbd>?</kbd>) and it shows only while you hold it. Tap it instead
-to keep it open.
-
-### Anywhere
-
-Needs `./setup.sh keys`.
-
-| Keys | Does |
-|---|---|
-| <kbd>Super</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open or close the player (hold to peek) |
-| <kbd>Super</kbd> <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>M</kbd> | open straight to search |
-
-### While the player is open
-
-| Keys | Does |
-|---|---|
-| <kbd>Space</kbd> | play / pause |
-| <kbd>←</kbd> <kbd>→</kbd> | seek 5 seconds |
-| <kbd>N</kbd> <kbd>P</kbd> or <kbd>Shift</kbd> <kbd>←</kbd> <kbd>→</kbd> | next / previous track |
-| <kbd>↑</kbd> <kbd>↓</kbd> | volume |
-| <kbd>S</kbd> / <kbd>R</kbd> | shuffle / repeat |
-| <kbd>F</kbd> | flip the cover to the tracklist (<kbd>↑</kbd> <kbd>↓</kbd> to pick, <kbd>Enter</kbd> to play) |
-| <kbd>L</kbd> | lyrics (hold to peek) |
-| <kbd>/</kbd> or <kbd>Ctrl</kbd> <kbd>F</kbd> | search; <kbd>/</kbd> again, on an empty box, closes it |
-| <kbd>A</kbd> / <kbd>B</kbd> | the artist's page / the album's page (for a podcast, <kbd>B</kbd> opens the show) |
-| <kbd>Q</kbd> / <kbd>Y</kbd> | the queue / the picked source's playlists, stations or shows |
-| <kbd>Tab</kbd> / <kbd>Shift</kbd> <kbd>Tab</kbd> | the next / previous source's playlists (in search and the playlists sheet: switch source) |
-| <kbd>C</kbd> | colors: the album's, or your theme's |
-| <kbd>T</kbd> | the bar shows lyrics, or titles only |
-| <kbd>O</kbd> | open cliamp |
-| <kbd>?</kbd> | all shortcuts (hold to peek) |
-| <kbd>Esc</kbd> | go back, then close |
-
-**In search:** <kbd>↓</kbd> moves into the results (or your recent searches),
-<kbd>Enter</kbd> plays or opens, <kbd>Del</kbd> forgets a recent search.
-
-**In the queue and playlists:** <kbd>↑</kbd> <kbd>↓</kbd> pick, <kbd>Enter</kbd>
-plays or opens, <kbd>Tab</kbd> goes from the queue to the playlists and then
-through the sources (<kbd>Q</kbd> goes back to the queue), <kbd>Shift</kbd>
-<kbd>↑</kbd> <kbd>↓</kbd> moves a track in the queue, <kbd>Del</kbd> removes it.
-
-**Add to the queue:** <kbd>Shift</kbd> <kbd>Enter</kbd> on a song in search, an
-album's or playlist's track, or a track on the back of the cover adds it to
-the queue instead of playing it. It plays next; the Queue tab lists it under
-the playing track, marked **Up next**.
-
-**Episodes:** on a show's page in the Shows tab, <kbd>M</kbd> marks the picked
-episode played or not, and <kbd>Shift</kbd> <kbd>M</kbd> marks it and all
-older ones played.
-
-**Podcasts and radio:** <kbd>Ctrl</kbd> <kbd>S</kbd> subscribes to (or
-unsubscribes from) the show that's open or picked with the arrows, in search or
-the Shows tab, and stars the station picked (in the Stations tab or search
-results) or the one playing; in the Shows tab, <kbd>Ctrl</kbd> <kbd>O</kbd>
-imports an OPML file.
-
-**From scripts:** `omarchy-shell jok.guiamp search` opens to search,
-`omarchy-shell shell toggle jok.guiamp` opens or closes the player,
-`omarchy-shell jok.guiamp isOpen` says whether it is open, and
-`omarchy-shell jok.guiamp importOpml <full path>` imports podcasts.
-
-## Privacy and how it works
-
-- The widget talks to cliamp on your machine, through cliamp's control socket and
-  MPRIS. It never signs in to anything itself; Spotify goes through cliamp.
-- Album covers are downloaded once per track (https only, up to 10 MB and 15
-  seconds, saved at 640 px at most) into `~/.cache/jok.guiamp`, keeping the
-  50 most recent. The colors are read from them with ImageMagick.
-- Radio and podcast searches are cliamp's own: the widget asks cliamp, and cliamp
-  looks them up.
-- Lyrics come from cliamp, which looks them up itself. With lyrics in the bar
-  (the default), that happens for each song as it starts, player open or not.
-- Recent searches, favorite stations cliamp can't keep itself, and which
-  podcast episodes you've marked played stay on your machine, in
-  `~/.local/state/jok.guiamp`. Listening positions are read from
-  cliamp's own `podcast_progress.json`.
-- Track details (album, cover, station) come from `cliamp status`, which is always
-  about the current track. cliamp's MPRIS data can keep the last song's album and
-  cover when a radio stream starts, so it's only used for the title.
-- **Pause on lock** asks the Omarchy shell whether the screen is locked
-  (`omarchy-shell lock isLocked`), so it works with any lock screen. It only asks
-  while music is playing.
-- **Pause before sleep:** while music plays, the widget asks systemd for a short
-  delay before sleep and pauses as soon as the laptop starts going to sleep.
+- The widget talks only to cliamp on your machine. It never signs in to
+  anything itself; Spotify, radio and podcast lookups, and lyrics all go
+  through cliamp.
+- Album covers are downloaded once per track (https only) into
+  `~/.cache/jok.guiamp`, keeping the 50 most recent.
+- Recent searches, favorite stations cliamp can't keep itself, and episodes
+  you've marked played stay on your machine, in `~/.local/state/jok.guiamp`.
+- With lyrics in the bar (the default), cliamp looks up lyrics for each song
+  as it starts, whether the player is open or not.
 
 ## Troubleshooting
 
@@ -389,7 +273,7 @@ imports an OPML file.
 | Nothing in the bar | Make sure cliamp is running, and that the widget is on: `omarchy plugin enable jok.guiamp` |
 | No Spotify results or tracklist | cliamp isn't signed in to Spotify. Run `cliamp` and choose Spotify, or `cliamp spotify reset` to sign in again |
 | A source is missing from the picker | The picker lists the sources cliamp has set up. Add one with `cliamp setup`, then reopen the player |
-| The cover doesn't flip | Only albums (Spotify) and podcast episodes have a back; radio and channels don't |
+| The cover doesn't flip | Only albums and podcast episodes have a back; radio and channels don't |
 | A change to the plugin's files doesn't show up | `omarchy restart shell` |
 
 ## Uninstall
@@ -402,7 +286,8 @@ omarchy plugin remove jok.guiamp
 ## Credits
 
 Built on [cliamp](https://github.com/bjarneo/cliamp) by bjarneo and the
-[Omarchy](https://omarchy.org) shell.
+[Omarchy](https://omarchy.org) shell. Unofficial: a community plugin, not
+affiliated with Omarchy, 37signals, cliamp or Spotify.
 
 ## License
 
