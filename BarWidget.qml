@@ -1479,9 +1479,13 @@ BarWidget {
   // Most podcast apps (Pocket Casts, Apple Podcasts, Overcast, AntennaPod)
   // export their subscriptions as an OPML file. Import (or Ctrl+O) in the
   // Shows tab picks one with the desktop's file chooser, then subscribes to
-  // each show in turn. Subscribing is a toggle, so shows cliamp already has
-  // are skipped, each call is checked against cliamp's list after it, and
-  // one that unsubscribed a show (kept under another address) is undone.
+  // each show in turn. cliamp only subscribes to a show it has met in a
+  // search since it started, so each one is looked up by name first: the
+  // result with the file's feed, or else the one with exactly its name (the
+  // directory then lists the show under another address). Subscribing is a
+  // toggle, so shows cliamp already has are skipped, each call is checked
+  // against cliamp's list after it, and one that unsubscribed a show (kept
+  // under another address) is undone.
   property string importState: "idle"   // idle | picking | reading | running | done | error
   property var importQueue: []
   property int importTotal: 0
@@ -1489,7 +1493,7 @@ BarWidget {
   property string importNow: ""         // the show being subscribed to
   property int importAdded: 0
   property int importSkipped: 0
-  property var importFailed: []         // names cliamp couldn't subscribe to
+  property var importFailed: []         // names cliamp couldn't find or subscribe to
   property string importMessage: ""     // the error, when importState is "error"
   readonly property bool importBusy: importState === "picking" || importState === "reading" || importState === "running"
 
@@ -1575,10 +1579,44 @@ BarWidget {
       Qt.callLater(importNext)
       return
     }
+    importFind.show = show
+    importFind.command = ["cliamp", "remote", "call", "--wait", "provider.search", "--params",
+      JSON.stringify({ provider: "podcast", query: show.name, limit: 10 })]
+    importFind.running = true
+  }
+  function importFail(show) {
+    var failed = importFailed.slice()
+    failed.push(show.name)
+    importFailed = failed
+    importDone++
+    Qt.callLater(importNext)
+  }
+  // The search is back: subscribe to the show it found, if it found it.
+  function takeImportFind(text) {
+    var show = importFind.show
+    if (importState !== "running" || !show) return
+    var r = jobResult(String(text || "").trim().split("\n").pop())
+    var list = r && Array.isArray(r.tracks) ? r.tracks : []
+    var want = feedKey(show.url), name = show.name.trim().toLowerCase(), feed = "", byName = ""
+    for (var i = 0; i < list.length; i++) {
+      var path = String(list[i] && list[i].path || "")
+      if (!/^https?:\/\/\S+$/.test(path)) continue
+      if (feedKey(path) === want) { feed = path; break }
+      if (byName === "" && String(list[i].title || "").trim().toLowerCase() === name) byName = path
+    }
+    if (feed === "") feed = byName
+    if (feed === "") { importFail(show); return }
+    if (isSubscribed(feed)) {
+      importSkipped++
+      importDone++
+      Qt.callLater(importNext)
+      return
+    }
     importStep.show = show
+    importStep.feed = feed
     importStep.undo = false
     importStep.before = Object.keys(podcastSubs).length
-    runImportStep("c:" + show.url)
+    runImportStep("c:" + feed)
   }
   // Subscribe (a toggle), then read cliamp's list back: its last line.
   function runImportStep(id) {
@@ -1595,11 +1633,11 @@ BarWidget {
     var show = importStep.show
     if (!importStep.undo) {
       var after = Object.keys(podcastSubs).length
-      if (isSubscribed(show.url)) importAdded++
+      if (isSubscribed(importStep.feed)) importAdded++
       else if (r && after < importStep.before) {
         // It was there under another address: put it back.
         importStep.undo = true
-        runImportStep("c:" + show.url)
+        runImportStep("c:" + importStep.feed)
         return
       } else {
         var failed = importFailed.slice()
@@ -1627,7 +1665,7 @@ BarWidget {
   readonly property string importSummary: {
     var bits = [importAdded + (importAdded === 1 ? " new show" : " new shows")]
     if (importSkipped > 0) bits.push(importSkipped + " already there")
-    if (importFailed.length > 0) bits.push(importFailed.length + " couldn't be read")
+    if (importFailed.length > 0) bits.push(importFailed.length + " not found")
     return bits.join(" · ")
   }
 
@@ -1664,8 +1702,14 @@ BarWidget {
     }
   }
   Process {
+    id: importFind
+    property var show: null
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.takeImportFind(text) }
+  }
+  Process {
     id: importStep
     property var show: null
+    property string feed: ""
     property bool undo: false
     property int before: 0
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.takeImportStep(text) }
@@ -5539,7 +5583,7 @@ BarWidget {
                     width: parent.width
                     visible: text !== ""
                     text: root.importState === "running" ? root.importNow
-                      : root.importState === "done" && root.importFailed.length > 0 ? "Couldn't read: " + root.importFailed.join(", ")
+                      : root.importState === "done" && root.importFailed.length > 0 ? "Not in cliamp's podcast directory: " + root.importFailed.join(", ")
                       : ""
                     font.pixelSize: Style.font.caption
                     opacity: 0.65

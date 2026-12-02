@@ -115,9 +115,28 @@ subscribed_feeds() {
     | while IFS= read -r url; do feed_key "$url"; done
 }
 
-# Subscribe cliamp to every show in an OPML file. cliamp's subscribe is a
-# toggle, so shows it already has are skipped, and a call that turns out to
-# have unsubscribed one instead is undone.
+# The feed cliamp's podcast search lists for the show named $1: the one at
+# address $2 if it is among the results, or else the one with exactly that
+# name. Nothing when the search doesn't find the show.
+find_feed() {
+  local out want
+  out=$(cliamp remote call --wait provider.search \
+    --params "$(jq -cn --arg q "$1" '{provider: "podcast", query: $q, limit: 10}')" 2>/dev/null) || true
+  want=$(feed_key "$2")
+  jq -r --arg want "$want" --arg name "$1" '
+    def key: sub("^[A-Za-z]+://"; "") | sub("/+$"; "") | ascii_downcase;
+    def tidy: ascii_downcase | sub("^\\s+"; "") | sub("\\s+$"; "");
+    [.job.result.tracks[]? | select((.path // "") | test("^https?://\\S+$"))] as $t
+    | ([$t[] | select((.path | key) == $want)][0]
+       // [$t[] | select(((.title // "") | tidy) == ($name | tidy))][0]
+       // empty)
+    | .path' <<<"$out" 2>/dev/null | tail -n 1 || true
+}
+
+# Subscribe cliamp to every show in an OPML file. cliamp only subscribes to a
+# show it has met in a search since it started, so each one is looked up by
+# name first. Its subscribe is a toggle, so shows it already has are skipped,
+# and a call that turns out to have unsubscribed one instead is undone.
 import_podcasts() {
   local file=${1:-}
   [[ -n $file && -f $file ]] || { echo "usage: ./setup.sh podcasts <file.opml>"; exit 1; }
@@ -126,7 +145,7 @@ import_podcasts() {
   done
   cliamp remote call --wait provider.list >/dev/null 2>&1 || { echo "cliamp isn't running: start it, then run this again"; exit 1; }
 
-  local have count tags tag url name params after
+  local have count tags tag url name feed params after
   have=$(subscribed_feeds)
   count=$(grep -c . <<<"$have" || true)
   # One tag per <outline>, wherever the file breaks its lines.
@@ -143,10 +162,21 @@ import_podcasts() {
       skipped=$((skipped + 1))
       continue
     fi
-    params=$(jq -cn --arg id "c:$url" '{provider: "podcast", playlist: $id}')
+    feed=$(find_feed "$name" "$url")
+    if [[ -z $feed ]]; then
+      echo "  ! $name: not in cliamp's podcast directory"
+      failed=$((failed + 1))
+      continue
+    fi
+    if grep -qxF -- "$(feed_key "$feed")" <<<"$have"; then
+      echo "  = $name (already subscribed)"
+      skipped=$((skipped + 1))
+      continue
+    fi
+    params=$(jq -cn --arg id "c:$feed" '{provider: "podcast", playlist: $id}')
     if ! cliamp remote call --wait provider.favorite --params "$params" 2>/dev/null \
         | jq -e '.job.state == "succeeded"' >/dev/null 2>&1; then
-      echo "  ! $name: cliamp couldn't subscribe to $url"
+      echo "  ! $name: cliamp couldn't subscribe to $feed"
       failed=$((failed + 1))
       continue
     fi
@@ -169,7 +199,7 @@ import_podcasts() {
     echo "No podcast feeds found in $file. Is it an OPML export?"
     exit 1
   fi
-  echo "Subscribed to $added new show(s); $skipped already there; $failed failed."
+  echo "Subscribed to $added new show(s); $skipped already there; $failed not found."
   echo "They're under Subscriptions in the player's Shows tab (Y, then Tab to Podcasts)."
 }
 

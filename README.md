@@ -159,8 +159,10 @@ haven't been tested.
 - **Import from another app:** export your subscriptions as OPML (Pocket
   Casts: Profile, Settings, Import & Export, Export OPML), then click
   **Import** in the Shows tab, or press <kbd>Ctrl</kbd> <kbd>O</kbd>. Shows
-  you already follow are skipped. Only the list of shows comes across, not
-  which episodes you had played.
+  you already follow are skipped. Each show is looked up by name in cliamp's
+  podcast directory, so a private or unlisted feed can't be imported; the
+  ones it couldn't find are named at the end. Only the list of shows comes
+  across, not which episodes you had played.
 - **Radio** shows the station, the song on air and how long you've listened.
   Star a station (or <kbd>Ctrl</kbd> <kbd>S</kbd>) and it's listed first in the
   Stations tab.
