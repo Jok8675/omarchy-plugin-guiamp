@@ -126,9 +126,16 @@ only) is set up from the player: see [Connecting Spotify](#connecting-spotify).
 
 ## Sources
 
-The player works with every source cliamp has set up. Source buttons sit under
-the search box and at the top of the playlists sheet; click one or press
-<kbd>Tab</kbd>.
+The player works with every source cliamp has set up. They sit at the top of
+search and of the library, each with its name. A few sources are a row; more
+than fit become a wheel, with the one you're on in the middle and the others
+running off to either side and round again. Click one, scroll over them, or
+press <kbd>Tab</kbd>, and the lists slide over to that source.
+
+**Hide the ones you don't use:** the button at the wheel's left (or
+<kbd>Ctrl</kbd> <kbd>E</kbd>) shows every source as a button. Click one to
+take it off the wheel, out of search, the library and <kbd>Tab</kbd>; click it
+again to bring it back. One source always stays.
 
 | Source | Search finds | The playlists sheet shows |
 |---|---|---|
@@ -165,6 +172,12 @@ haven't been tested.
   marks it and every older one. **Hide played** leaves only what's left to
   hear.
 - **Subscribe** with the button beside a show, or <kbd>Ctrl</kbd> <kbd>S</kbd>.
+- **Your shows are a wall of covers** at the top of the Shows tab. Click one
+  for its episodes, or move over them with the arrow keys.
+- **Latest episodes**, above the covers, is one list of the newest episodes
+  from all your shows, newest first, with the same played marks as a show's
+  own page. It asks cliamp for each show's newest few, so the first look
+  takes a few seconds.
 - **Import from another app:** export your subscriptions as OPML (Pocket
   Casts: Profile, Settings, Import & Export, Export OPML), then click
   **Import** in the Shows tab, or press <kbd>Ctrl</kbd> <kbd>O</kbd>. Shows
@@ -196,6 +209,7 @@ Hold a key that opens something (the player's shortcut, <kbd>L</kbd> or
 | <kbd>A</kbd> / <kbd>B</kbd> | the artist's page / the album's or show's page |
 | <kbd>Q</kbd> / <kbd>Y</kbd> | the queue / the source's playlists, stations or shows |
 | <kbd>Tab</kbd> / <kbd>Shift</kbd> <kbd>Tab</kbd> | next / previous source |
+| <kbd>Ctrl</kbd> <kbd>E</kbd> | hide or show sources (in search and the library) |
 | <kbd>C</kbd> | colors: the album's, or your theme's |
 | <kbd>T</kbd> | the bar shows lyrics, or titles only |
 | <kbd>O</kbd> | open cliamp |
@@ -307,8 +321,11 @@ bin/cliamp-session restart        # start cliamp afresh
   through cliamp.
 - Album covers are downloaded once per track (https only) into
   `~/.cache/jok.guiamp`, keeping the 50 most recent.
-- Recent searches, favorite stations cliamp can't keep itself, and episodes
-  you've marked played stay on your machine, in `~/.local/state/jok.guiamp`.
+- The covers of your subscribed podcasts are loaded when the Shows tab shows
+  them, from the address cliamp saved with each subscription (https only).
+- Recent searches, favorite stations cliamp can't keep itself, episodes
+  you've marked played and the sources you've hidden stay on your machine, in
+  `~/.local/state/jok.guiamp`.
 - With lyrics in the bar (the default), cliamp looks up lyrics for each song
   as it starts, whether the player is open or not.
 

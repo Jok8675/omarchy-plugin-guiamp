@@ -375,7 +375,82 @@ BarWidget {
   property var sources: [{ key: "spotify", name: "Spotify", searchable: true, catalog: false }]
   property string pickedSource: "spotify"
   property bool sourcesLoaded: false
-  readonly property var searchSources: sources.filter(function(s) { return s.searchable })
+  // Sources hidden from the pickers (see "Edit sources" on the carousel),
+  // kept in <stateDir>/hidden-sources.json. One always stays, and a hidden
+  // one shows for as long as something has picked it (an import, an
+  // artist's page).
+  property var hiddenSources: []
+  function isHidden(key) { return hiddenSources.indexOf(key) >= 0 }
+  readonly property var shownSources: {
+    var out = sources.filter(function(s) { return !root.isHidden(s.key) || s.key === root.pickedSource })
+    return out.length > 0 ? out : sources
+  }
+  readonly property var searchSources: shownSources.filter(function(s) { return s.searchable })
+  // The first source that isn't hidden, what's playing before the rest.
+  function firstShown() {
+    if (playingSource !== "" && findSource(playingSource) && !isHidden(playingSource)) return playingSource
+    for (var i = 0; i < sources.length; i++) if (!isHidden(sources[i].key)) return sources[i].key
+    return sources.length > 0 ? sources[0].key : "spotify"
+  }
+  function setHidden(list) {
+    hiddenSources = list
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/hidden-sources.json"',
+      "sh", stateDir, JSON.stringify(list)])
+  }
+  function toggleHidden(key) {
+    var list = hiddenSources.slice(), at = list.indexOf(key)
+    if (at >= 0) list.splice(at, 1)
+    else {
+      var left = sources.filter(function(s) { return s.key !== key && list.indexOf(s.key) < 0 })
+      if (left.length === 0) return   // the last one stays
+      list.push(key)
+      // Off the one being hidden, to the next that is left.
+      if (pickedSource === key) {
+        var from = 0
+        for (var i = 0; i < sources.length; i++) if (sources[i].key === key) from = i
+        for (var j = 1; j <= sources.length; j++) {
+          var next = sources[(from + j) % sources.length].key
+          if (list.indexOf(next) < 0) { pickedSource = next; break }
+        }
+      }
+    }
+    setHidden(list)
+  }
+  FileView {
+    id: hiddenFile
+    path: root.stateDir + "/hidden-sources.json"
+    printErrors: false
+    // Each monitor's bar has its own copy of the widget: they follow the file.
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var list = JSON.parse(text())
+        if (!Array.isArray(list)) return
+        var out = []
+        for (var i = 0; i < list.length && out.length < 40; i++)
+          if (typeof list[i] === "string" && /^[a-z0-9_-]{1,32}$/.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
+        if (JSON.stringify(out) === JSON.stringify(root.hiddenSources)) return
+        root.hiddenSources = out
+        if (root.sourcesLoaded && root.isHidden(root.pickedSource) && !root.searchOpen && !root.listsOpen) root.pickedSource = root.firstShown()
+      } catch (e) {}
+    }
+  }
+  // Choosing which sources show: the carousel gives way to every source as
+  // a button to click (or arrows and Space), in search and the library.
+  property bool sourcesEditing: false
+  property int sourceEditCursor: -1
+  function editSources() {
+    sourceEditCursor = -1
+    sourcesEditing = true
+    escCatcher.forceActiveFocus()
+  }
+  function doneEditingSources() {
+    sourcesEditing = false
+    if (searchOpen && !browseAlbum && !browseArtist) searchField.forceActiveFocus()
+  }
+  readonly property bool pickerOpen: popupOpen && (searchOpen || listsOpen)
+  onPickerOpenChanged: if (!pickerOpen) sourcesEditing = false
   // The picked source, or the first searchable one when it can't be searched.
   readonly property string searchSource: {
     for (var i = 0; i < searchSources.length; i++) if (searchSources[i].key === pickedSource) return pickedSource
@@ -562,10 +637,10 @@ BarWidget {
     // cliamp doesn't have.
     var firstLoad = !sourcesLoaded
     sourcesLoaded = true
-    var playing = playingSource !== "" && findSource(playingSource) ? playingSource : ""
+    var playing = playingSource !== "" && findSource(playingSource) && !isHidden(playingSource) ? playingSource : ""
     var cur = findSource(pickedSource)
     if (firstLoad && playing !== "" && !listsOpen && !searchOpen) pickedSource = playing
-    else if (!cur || (cur.setup && firstLoad)) pickedSource = playing !== "" ? playing : sources[0].key
+    else if (!cur || (firstLoad && (cur.setup || isHidden(pickedSource)))) pickedSource = firstShown()
     // Stars and Subscribe buttons need these before they are first shown.
     loadSubs()
     loadFavs()
@@ -733,12 +808,14 @@ BarWidget {
   property int playlistTotal: 0
   property int playlistLoaded: 0
   readonly property bool showOpen: !!openPlaylist && openPlaylist.provider === "podcast" && !openPlaylist.isAlbum
-  readonly property string showFeed: showOpen ? String(openPlaylist.id).replace(/^[cf]:/, "") : ""
+  // The open page is every show's latest episodes, not one show.
+  readonly property bool latestOpen: !!openPlaylist && openPlaylist.latest === true
+  readonly property string showFeed: showOpen && !latestOpen ? String(openPlaylist.id).replace(/^[cf]:/, "") : ""
   // What the open list shows: a show's episodes without the played ones, if asked.
   readonly property var plShown: showOpen && podHidePlayed
     ? playlistTracks.filter(function(t) { return root.episodeState(t) !== "played" }) : playlistTracks
   function loadMoreEpisodes() {
-    if (!showOpen || playlistTracksState !== "ready" || playlistLoaded >= playlistTotal || plMoreProc.running) return
+    if (!showOpen || latestOpen || playlistTracksState !== "ready" || playlistLoaded >= playlistTotal || plMoreProc.running) return
     plMoreProc.forId = openPlaylist.id
     plMoreProc.command = ["cliamp", "remote", "call", "--wait", "provider.tracks", "--params",
       JSON.stringify({ provider: "podcast", playlist: openPlaylist.id, offset: playlistLoaded, limit: 200 })]
@@ -779,11 +856,17 @@ BarWidget {
     if (listsOpen) refreshListsTab()
   }
   onOpenPlaylistChanged: listCursor = -1
-  onListCursorChanged: Qt.callLater(function() {
-    if (root.listCursor < 0) return
-    var view = root.listsTab === "queue" ? queueList : (root.openPlaylist ? plTrackList : playlistList)
-    view.positionViewAtIndex(root.listCursor, ListView.Contain)
-  })
+  onListCursorChanged: Qt.callLater(root.showListCursor)
+  function activeListView() { return listsTab === "queue" ? queueList : (openPlaylist ? plTrackList : playlistList) }
+  // Scroll the row (or the podcast tile) the keyboard is on into view.
+  function showListCursor() {
+    if (listCursor < 0) return
+    var view = activeListView()
+    if (view !== playlistList || podHead === 0) view.positionViewAtIndex(listCursor, ListView.Contain)
+    else if (listCursor < podGridStart) playlistList.contentY = playlistList.originY
+    else if (listCursor < podHead) playlistList.showTile(listCursor - podGridStart)
+    else view.positionViewAtIndex(listCursor - podHead, ListView.Contain)
+  }
 
   function refreshListsTab() {
     if (listsTab === "queue") refreshQueue()
@@ -849,7 +932,10 @@ BarWidget {
     Qt.callLater(function() {
       put()
       // The row the keyboard is on stays in view.
-      if (root.listsOpen && root.listCursor >= 0) view.positionViewAtIndex(root.listCursor, ListView.Contain)
+      if (root.listsOpen && root.listCursor >= 0) {
+        if (view === root.activeListView()) root.showListCursor()
+        else view.positionViewAtIndex(root.listCursor, ListView.Contain)
+      }
     })
   }
 
@@ -924,10 +1010,39 @@ BarWidget {
     rerun(playlistsProc)
     if (s && s.albums) loadAlbums(src)
   }
-  onPickedSourceChanged: if (listsOpen && listsTab === "playlists") {
-    openPlaylist = null
-    listCursor = -1
-    loadPlaylists()
+  // A change of source slides its page in from the side the wheel turned
+  // from: sourceSlide runs from 1 to 0 as the library or the search results
+  // settle into place.
+  property string sourceWas: ""
+  property int sourceDir: 1
+  property real sourceSlide: 0
+  NumberAnimation {
+    id: sourceSlideAnim
+    target: root
+    property: "sourceSlide"
+    from: 1
+    to: 0
+    duration: Style.duration(280)
+    easing.type: Easing.OutCubic
+  }
+  onPickedSourceChanged: {
+    // Which way round: the shorter one, as the wheel turns.
+    var list = shownSources, a = -1, b = -1
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].key === sourceWas) a = i
+      if (list[i].key === pickedSource) b = i
+    }
+    if (a >= 0 && b >= 0 && a !== b) {
+      var ahead = (b - a + list.length) % list.length
+      sourceDir = ahead <= list.length - ahead ? 1 : -1
+    }
+    sourceWas = pickedSource
+    if (pickerOpen && !Style.reduceMotion) sourceSlideAnim.restart()
+    if (listsOpen && listsTab === "playlists") {
+      openPlaylist = null
+      listCursor = -1
+      loadPlaylists()
+    }
   }
 
   function takePlaylists(raw, forSource) {
@@ -957,7 +1072,11 @@ BarWidget {
       }
       out.push(e)
     }
-    if (forSource === "podcast") takeSubsFrom(list)
+    if (forSource === "podcast") {
+      takeSubsFrom(list)
+      // With subscriptions, their latest episodes are one list, first.
+      if (out.length > 0 && out[0].section === "Subscriptions" && /^f:/.test(out[0].id)) out.unshift(latestEntry)
+    }
     if (forSource === "radio") {
       takeFavsFrom(list)
       // The plugin's favorites join cliamp's, after them (or after cliamp's
@@ -999,6 +1118,126 @@ BarWidget {
   property var podMarks: ({})         // ours: episode key -> true (played) or false (not played)
   property var podBefore: ({})        // ours: feed -> "YYYY-MM-DD"
   property bool podHidePlayed: false
+  // Subscribed shows are a grid of their artwork at the top of the Shows
+  // tab. cliamp keeps each show's artwork address with the subscription
+  // (podcast_subscriptions.json); provider.playlists doesn't carry it.
+  property var podArt: ({})   // feed -> image address
+  function podArtFor(feed) { return podArt[feedKey(feed)] || "" }
+  FileView {
+    id: podSubsFile
+    path: root.cliampDir + "/podcast_subscriptions.json"
+    printErrors: false
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var list = JSON.parse(text()), out = {}
+        if (!Array.isArray(list)) return
+        for (var i = 0; i < list.length && i < 2000; i++) {
+          var e = list[i]
+          if (!e || typeof e.feed_url !== "string" || typeof e.artwork !== "string") continue
+          var art = e.artwork
+          if (art.length > 1024 || !/^https:\/\/[^\s"'<>\\]+$/.test(art)) continue
+          // The directory's image host scales to any size asked for: ask
+          // for a tile's worth, not the 600 px original.
+          out[root.feedKey(e.feed_url)] = art.replace(/\/\d{2,4}x\d{2,4}bb(\.[a-z]{3,4})$/, "/300x300bb$1")
+        }
+        root.podArt = out
+      } catch (err) {}
+    }
+  }
+  readonly property int podGridCols: 3
+  // The top of the Shows list is the head: the "Latest episodes" row (when
+  // there are subscriptions), then the subscriptions as the grid's tiles.
+  // The rest of the list follows as rows. The keyboard cursor counts through
+  // all of them in `playlists` order.
+  readonly property int podGridStart: pickedSource === "podcast" && playlists.length > 0 && playlists[0].latest === true ? 1 : 0
+  readonly property int podGridCount: {
+    if (pickedSource !== "podcast") return 0
+    var n = podGridStart
+    while (n < playlists.length && playlists[n].provider === "podcast" && playlists[n].section === "Subscriptions"
+        && /^f:/.test(playlists[n].id)) n++
+    return n - podGridStart
+  }
+  readonly property int podHead: podGridStart + podGridCount
+  // Up or down within the head: a row of the grid at a time, and to the
+  // rows above and below it.
+  function stepPodHead(cur, dir, rows) {
+    var start = podGridStart, count = podGridCount, head = podHead, cols = podGridCols
+    var lastRow = count > 0 ? Math.floor((count - 1) / cols) : 0
+    if (cur < start) return dir < 0 ? cur : count > 0 ? start : head < rows ? head : cur
+    if (cur >= head) return count > 0 ? start + lastRow * cols : start > 0 ? 0 : cur
+    var t = cur - start
+    if (dir < 0) return t - cols >= 0 ? cur - cols : start > 0 ? 0 : cur
+    if (t + cols < count) return cur + cols
+    if (Math.floor(t / cols) < lastRow) return head - 1
+    return head < rows ? head : cur
+  }
+
+  // -- the latest episodes of every subscribed show, as one list
+  // cliamp has no such list, so the newest few of each show are asked for
+  // (six shows at a time) and put together newest first. It opens like a
+  // show's page, and the last one read is shown while it is read again.
+  readonly property var latestEntry: ({ id: "latest:", name: "Latest episodes", section: "Subscriptions", count: 0,
+    provider: "podcast", latest: true })
+  readonly property int latestPerShow: 5
+  readonly property int latestMax: 150
+  property var latestEpisodes: []
+  property real latestAt: 0
+  function loadLatest() {
+    var feeds = []
+    for (var k in podcastSubs) feeds.push(podcastSubs[k])
+    if (feeds.length === 0) { playlistTracksState = "ready"; return }
+    var args = feeds.slice(0, 500).map(function(f) {
+      return JSON.stringify({ provider: "podcast", playlist: "f:" + f, offset: 0, limit: root.latestPerShow })
+    })
+    latestProc.command = ["sh", "-c",
+      'tmp=$(mktemp -d) || exit 1; trap \'rm -rf "$tmp"\' EXIT\n'
+      + 'i=0; for p in "$@"; do i=$((i+1)); printf "%s\\0%s\\0" "$tmp/$i" "$p"; done'
+      + ' | xargs -0 -P 6 -n 2 sh -c \'timeout 25 cliamp remote call --wait provider.tracks --params "$2" > "$1" 2>/dev/null\' sh\n'
+      + 'for f in "$tmp"/*; do [ -s "$f" ] && { tr -d "\\n" < "$f"; echo; }; done; true', "sh"].concat(args)
+    rerun(latestProc)
+  }
+  function takeLatest(raw) {
+    var lines = String(raw || "").split("\n"), all = []
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].trim() === "") continue
+      var r = jobResult(lines[i])
+      if (!r || !Array.isArray(r.tracks)) continue
+      for (var j = 0; j < r.tracks.length && j < latestPerShow; j++) {
+        var t = cleanTrack(r.tracks[j])
+        if (t && episodeKey(t) !== "") all.push({ t: t, day: episodeDate(t), n: all.length })
+      }
+    }
+    var showing = !!openPlaylist && openPlaylist.latest === true
+    if (all.length === 0) {
+      if (showing && playlistTracksState === "loading") playlistTracksState = latestProc.failed ? "error" : "ready"
+      return
+    }
+    // Newest first; episodes of one day stay in the order they came.
+    all.sort(function(a, b) { return a.day < b.day ? 1 : a.day > b.day ? -1 : a.n - b.n })
+    var out = all.slice(0, latestMax).map(function(e) { return e.t })
+    latestEpisodes = out
+    latestAt = Date.now()
+    if (!showing) return
+    playlistLoaded = out.length
+    playlistTotal = out.length
+    if (playlistTracksState === "ready") keepScroll(plTrackList, function() { root.playlistTracks = out })
+    else playlistTracks = out
+    playlistTracksState = "ready"
+  }
+  Process {
+    id: latestProc
+    property bool skip: false
+    property bool failed: false
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: if (!latestProc.skip) root.takeLatest(text) }
+    onExited: function(code) {
+      if (latestProc.skip) { latestProc.skip = false; return }
+      latestProc.failed = code !== 0
+      if (code !== 0 && root.openPlaylist && root.openPlaylist.latest === true && root.playlistTracksState === "loading")
+        root.playlistTracksState = "error"
+    }
+  }
   FileView {
     id: progressFile
     path: root.cliampDir + "/podcast_progress.json"
@@ -1224,6 +1463,17 @@ BarWidget {
       listsOpen = false
       return
     }
+    // Every show's newest episodes: what was read last time, at once, and
+    // read again if that was a while ago.
+    if (pl.latest === true) {
+      openPlaylist = pl
+      playlistTracks = latestEpisodes
+      playlistTotal = latestEpisodes.length
+      playlistLoaded = latestEpisodes.length
+      playlistTracksState = latestEpisodes.length > 0 ? "ready" : "loading"
+      if (latestEpisodes.length === 0 || Date.now() - latestAt > 5 * 60 * 1000) loadLatest()
+      return
+    }
     openPlaylist = pl
     playlistTracks = []
     playlistTotal = 0
@@ -1321,7 +1571,7 @@ BarWidget {
       var r = searchRows[searchCursor]
       if (r && r.kind === "album" && r.item && r.item.provider === "podcast") return String(r.item.id)
     }
-    if (listsOpen && listsTab === "playlists" && openPlaylist && openPlaylist.provider === "podcast")
+    if (listsOpen && listsTab === "playlists" && openPlaylist && openPlaylist.provider === "podcast" && !latestOpen)
       return String(openPlaylist.id).replace(/^[cf]:/, "")
     if (listsOpen && listsTab === "playlists" && !openPlaylist && pickedSource === "podcast" && listCursor >= 0) {
       var pl = playlists[listCursor]
@@ -1834,10 +2084,10 @@ BarWidget {
         { pair: [{ k: ["Q"], d: "Queue" }, { k: ["Y"], d: "Playlists" }] },
         { pair: [{ k: ["F"], d: "Flip cover" }, { k: ["T"], d: "Bar lyrics" }] },
         { pair: [{ k: ["L"], d: "Lyrics · peek" }, { k: ["C"], d: "Colors" }] },
-        { k: ["Tab"], d: "Next source · Shift Tab: previous" }
+        { k: ["Tab"], d: "Source · Shift: back, Ctrl E: hide" }
       ] },
       { title: "Lists, search & tracklist", keys: [
-        { pair: [{ k: ["↑", "↓"], d: "Pick" }, { k: ["Enter"], d: "Open" }] },
+        { pair: [{ k: ["↑", "↓", "←", "→"], d: "Pick" }, { k: ["Enter"], d: "Open" }] },
         { k: ["Shift", "Enter"], d: "Add to queue: it plays next" },
         { pair: [{ k: ["Shift", "↑", "↓"], d: "Move" }, { k: ["Del"], d: "Remove" }] },
         { pair: [{ k: ["Ctrl", "S"], d: "Sub / ★" }, { k: ["Ctrl", "O"], d: "Import" }] },
@@ -1999,7 +2249,8 @@ BarWidget {
       loadSubs()
       loadFavs()
       // The pickers start on what's playing.
-      if (playingSource !== "" && findSource(playingSource)) pickedSource = playingSource
+      if (playingSource !== "" && findSource(playingSource) && !isHidden(playingSource)) pickedSource = playingSource
+      else if (isHidden(pickedSource)) pickedSource = firstShown()
       wantLyrics()
       loadBack()   // album tracklist: the footer's "Track n of m", and a ready back cover
     }
@@ -2273,6 +2524,22 @@ BarWidget {
     // and the key is still held.
     if (peekReleaseCheck.running && isPeekKey(e)) { peekReleaseCheck.stop(); return }
 
+    // Choosing which sources show: arrows or Tab move over them, Space or
+    // Enter hides or shows the one picked, Esc is done.
+    if (sourcesEditing) {
+      var count = sources.length
+      if (k === Qt.Key_Escape || (ctrl && k === Qt.Key_E)) { if (!e.isAutoRepeat) doneEditingSources() }
+      else if (count === 0) return
+      else if (k === Qt.Key_Right || k === Qt.Key_Down || (k === Qt.Key_Tab && !shift)) sourceEditCursor = (sourceEditCursor + 1) % count
+      else if (k === Qt.Key_Left || k === Qt.Key_Up || k === Qt.Key_Backtab || k === Qt.Key_Tab)
+        sourceEditCursor = (Math.max(sourceEditCursor, 0) - 1 + count) % count
+      else if ((k === Qt.Key_Space || k === Qt.Key_Return || k === Qt.Key_Enter) && sourceEditCursor >= 0 && sourceEditCursor < count) {
+        if (!e.isAutoRepeat) toggleHidden(sources[sourceEditCursor].key)
+      }
+      return
+    }
+    if (ctrl && k === Qt.Key_E && (searchOpen || listsOpen)) { if (!e.isAutoRepeat) editSources(); return }
+
     if (k === Qt.Key_Escape) {
       if (keysOpen) keysOpen = false
       else if (listsOpen) {
@@ -2318,15 +2585,23 @@ BarWidget {
       if (k === Qt.Key_Tab || k === Qt.Key_Backtab) {
         if (e.isAutoRepeat) return
         if (inQueue) listsTab = "playlists"
-        else cycleSource(sources, pickedSource, k === Qt.Key_Backtab || shift ? -1 : 1)
+        else cycleSource(shownSources, pickedSource, k === Qt.Key_Backtab || shift ? -1 : 1)
         return
       }
       if (k === Qt.Key_Up || k === Qt.Key_Down) {
         var step = k === Qt.Key_Down ? 1 : -1
         if (shift && inQueue) { if (listCursor >= 0) moveQueueRow(listCursor, step); return }
         if (rows === 0) return
+        var head = !inQueue && !openPlaylist ? podHead : 0
         if (listCursor < 0) listCursor = inQueue ? Math.max(0, Math.min(rows - 1, currentQueueRow())) : 0
+        else if (head > 0 && (listCursor < head || (listCursor === head && step < 0))) listCursor = stepPodHead(listCursor, step, rows)
         else listCursor = Math.max(0, Math.min(rows - 1, listCursor + step))
+        return
+      }
+      // Along a row of the podcast grid.
+      if ((k === Qt.Key_Left || k === Qt.Key_Right) && !shift && !inQueue && !openPlaylist
+          && listCursor >= podGridStart && listCursor < podHead) {
+        listCursor = Math.max(podGridStart, Math.min(podHead - 1, listCursor + (k === Qt.Key_Right ? 1 : -1)))
         return
       }
       if (k === Qt.Key_Return || k === Qt.Key_Enter) {
@@ -2398,7 +2673,7 @@ BarWidget {
     // (Shift+Tab the previous one); Tab goes on through them from there.
     if (k === Qt.Key_Tab || k === Qt.Key_Backtab) {
       if (e.isAutoRepeat) return
-      cycleSource(sources, pickedSource, k === Qt.Key_Backtab || shift ? -1 : 1)
+      cycleSource(shownSources, pickedSource, k === Qt.Key_Backtab || shift ? -1 : 1)
       listsTab = "playlists"
       listsOpen = true
       return
@@ -3681,7 +3956,7 @@ BarWidget {
   readonly property string coverSource: artFile !== "" && artFileUrl === artUrl ? "file://" + artFile : artUrl
 
   onArtUrlChanged: fetchArt()
-  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); progressFile.reload(); podFile.reload(); keysAnswerFile.reload() }
+  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); progressFile.reload(); podFile.reload(); keysAnswerFile.reload(); hiddenFile.reload(); podSubsFile.reload() }
 
   function fetchArt() {
     var url = String(artUrl || "")
@@ -4127,35 +4402,281 @@ BarWidget {
     }
   }
 
-  // The source buttons; with many sources they wrap onto a second line.
-  component SourceChips: Flow {
-    id: chips
+  // The sources, each with its name. When they all fit they sit in a row.
+  // When they don't, they are a wheel: the picked one in the middle, the
+  // others running off to either side and round again with no end. Click
+  // one, scroll over them, or press Tab.
+  component SourceWheel: Item {
+    id: wheel
     property var model: []
     property string current: ""
     signal picked(string key)
-    spacing: Style.space(3)
-    visible: model.length > 1
+    readonly property int count: model.length
+    // A row that is only a little too wide is drawn tighter instead of
+    // turned into a wheel: a cut-off name is worse than a snug one.
+    property bool tight: false
+    property bool fits: true
+    readonly property real pad: tight ? Style.space(3) : Style.space(7)
+    readonly property real gap: tight ? Style.space(2) : Style.space(4)
+    onTightChanged: Qt.callLater(wheel.settle)
+    // The row's width, and (as a wheel) one time round it.
+    property real rowWidth: 0
+    property real period: 0
+    // The wheel is the row three times over; `at` is the copy of the picked
+    // source in the middle of the view, kept in the middle copy.
+    readonly property int copies: fits ? 1 : 3
+    property int at: 0
+    property int wantAt: -1     // the very button clicked, when one was
+    property real offset: 0     // the row's x
+    implicitHeight: probe.implicitHeight
+    clip: true
 
-    Repeater {
-      model: chips.model
+    NumberAnimation {
+      id: turnAnim
+      target: wheel
+      property: "offset"
+      duration: Style.duration(300)
+      easing.type: Easing.OutCubic
+    }
+
+    function chipWidth(i) {
+      var it = spokes.itemAt(i)
+      return it ? it.implicitWidth : 0
+    }
+    // Where button i's middle is along the row.
+    function middleOf(i) {
+      var x = 0
+      for (var j = 0; j < i; j++) x += chipWidth(j) + gap
+      return x + chipWidth(i) / 2
+    }
+    function measure() {
+      var inner = 0
+      for (var i = 0; i < count; i++) inner += chipWidth(i) - 2 * pad
+      var wide = inner + count * 2 * Style.space(7) + (count - 1) * Style.space(4)
+      var snug = inner + count * 2 * Style.space(3) + (count - 1) * Style.space(2)
+      tight = wide > width + 0.5 && snug <= width + 0.5
+      fits = wide <= width + 0.5 || tight
+      rowWidth = tight ? snug : wide
+      period = wide + Style.space(4)
+    }
+    function step(dir) {
+      if (count < 2) return
+      var i = 0
+      for (var j = 0; j < count; j++) if (model[j].key === current) i = j
+      picked(model[(i + dir + count) % count].key)
+    }
+    // Bring the picked source to the middle, the short way round.
+    function turn(animated) {
+      if (count === 0 || spokes.count < count * copies) return
+      measure()
+      // Measuring may have changed how many buttons there are: they call back.
+      if (spokes.count !== count * copies) return
+      var idx = 0
+      for (var j = 0; j < count; j++) if (model[j].key === current) idx = j
+      if (fits) {
+        turnAnim.stop()
+        at = idx
+        offset = (width - rowWidth) / 2
+        return
+      }
+      // Back to the middle copy first: the same picture, one turn along.
+      var k = Math.floor(at / count) - 1
+      if (k !== 0) {
+        turnAnim.stop()
+        at -= k * count
+        offset += k * period
+      }
+      var best = count + idx, bestD = 1e9
+      for (var c = 0; c < copies; c++) {
+        var cand = c * count + idx
+        var d = Math.abs(cand - at)
+        if (cand === wantAt - k * count) d = -1   // the one that was clicked
+        if (d < bestD) { bestD = d; best = cand }
+      }
+      wantAt = -1
+      at = best
+      var to = width / 2 - middleOf(best)
+      turnAnim.stop()
+      if (animated && !Style.reduceMotion) {
+        turnAnim.from = offset
+        turnAnim.to = to
+        turnAnim.start()
+      } else offset = to
+    }
+    function settle() { turn(false) }
+    onCurrentChanged: turn(true)
+    onWidthChanged: settle()
+    onVisibleChanged: if (visible) Qt.callLater(wheel.settle)
+    onModelChanged: { at = count; Qt.callLater(wheel.settle) }
+
+    // A button, for the height.
+    DropButton {
+      id: probe
+      visible: false
+      iconText: root.sourceIcon("spotify")
+      text: "Spotify"
+      fontSize: Style.font.caption
+      iconSize: Style.font.body
+      horizontalPadding: Style.space(7)
+      verticalPadding: Style.space(2)
+      bordered: true
+    }
+
+    MouseArea {
+      anchors.fill: parent
+      acceptedButtons: Qt.NoButton
+      property real turned: 0
+      onWheel: function(w) {
+        turned += w.angleDelta.y !== 0 ? w.angleDelta.y : -w.angleDelta.x
+        var steps = turned > 0 ? Math.floor(turned / 120) : Math.ceil(turned / 120)
+        if (steps === 0) return
+        turned -= steps * 120
+        wheel.step(steps > 0 ? -1 : 1)
+      }
+    }
+
+    Row {
+      id: strip
+      x: wheel.offset
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: wheel.gap
+
+      Repeater {
+        id: spokes
+        model: wheel.count * wheel.copies
+        onItemAdded: Qt.callLater(wheel.settle)
+
+        DropButton {
+          id: spoke
+          required property int index
+          readonly property var source: wheel.model[index % wheel.count] || ({ key: "", name: "" })
+          readonly property bool isCurrent: source.key === wheel.current
+          // How far from the middle of the view: sources fade toward its ends.
+          readonly property real away: Math.abs(wheel.offset + x + width / 2 - wheel.width / 2) / Math.max(1, wheel.width / 2)
+          iconText: root.sourceIcon(source.key)
+          text: source.name
+          fontSize: Style.font.caption
+          iconSize: Style.font.body
+          horizontalPadding: wheel.pad
+          verticalPadding: Style.space(2)
+          bordered: true
+          lit: isCurrent
+          // The highlight fades from one source to the next.
+          property real glow: isCurrent ? 1 : 0.7
+          Behavior on glow { NumberAnimation { duration: Style.duration(240) } }
+          Behavior on color { ColorAnimation { duration: Style.duration(240) } }
+          opacity: glow * (wheel.fits ? 1 : Math.max(0.25, Math.min(1, 1.45 - away * 1.2)))
+          foreground: root.themeFg
+          accent: root.themeAccent
+          onClicked: {
+            wheel.wantAt = index
+            if (isCurrent) wheel.turn(true)
+            else wheel.picked(source.key)
+          }
+        }
+      }
+    }
+  }
+
+  // The top of search and of the library: the source wheel, with the button
+  // that edits which sources are on it and the one that closes the page.
+  // While editing, every source is a button under it: lit ones show, dim
+  // ones are hidden.
+  component SourceBar: Column {
+    id: sbar
+    property var model: []
+    property string current: ""
+    property string closeTip: "Close"
+    signal picked(string key)
+    signal closed()
+    spacing: Style.space(6)
+
+    Item {
+      width: parent.width
+      height: Math.max(sbarClose.implicitHeight, sbarWheel.implicitHeight)
 
       DropButton {
-        required property var modelData
-        readonly property bool isCurrent: modelData.key === chips.current
-        iconText: root.sourceIcon(modelData.key)
-        text: isCurrent ? modelData.name : ""
-        tooltipText: isCurrent ? "" : modelData.name
-        fontSize: Style.font.caption
+        id: sbarEdit
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        iconText: String.fromCodePoint(root.sourcesEditing ? 0xF012C : 0xF062E)
         iconSize: Style.font.body
-        horizontalPadding: Style.space(7)
-        verticalPadding: Style.space(2)
-        bordered: true
-        lit: isCurrent
-        opacity: isCurrent ? 1 : 0.7
+        horizontalPadding: Style.space(6)
+        tooltipText: root.sourcesEditing ? "Done (Esc)" : "Hide or show sources (Ctrl+E)"
+        lit: root.sourcesEditing
+        opacity: root.sourcesEditing ? 1 : 0.6
         foreground: root.themeFg
         accent: root.themeAccent
-        onClicked: chips.picked(modelData.key)
+        onClicked: root.sourcesEditing ? root.doneEditingSources() : root.editSources()
       }
+      SourceWheel {
+        id: sbarWheel
+        anchors.left: sbarEdit.right
+        anchors.right: sbarClose.left
+        anchors.verticalCenter: parent.verticalCenter
+        visible: !root.sourcesEditing
+        model: sbar.model
+        current: sbar.current
+        onPicked: function(key) { sbar.picked(key) }
+      }
+      Label {
+        anchors.centerIn: sbarWheel
+        visible: root.sourcesEditing
+        text: "Sources"
+        font.pixelSize: Style.font.body
+        font.bold: true
+      }
+      DropButton {
+        id: sbarClose
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        iconText: "󰅖"
+        iconSize: Math.round(Style.font.icon * 1.2)
+        tooltipText: sbar.closeTip
+        foreground: root.themeFg
+        accent: root.themeAccent
+        onClicked: sbar.closed()
+      }
+    }
+
+    Flow {
+      width: parent.width
+      visible: root.sourcesEditing
+      spacing: Style.space(4)
+
+      Repeater {
+        model: root.sourcesEditing ? root.sources : []
+
+        DropButton {
+          required property var modelData
+          required property int index
+          readonly property bool off: root.isHidden(modelData.key)
+          iconText: root.sourceIcon(modelData.key)
+          text: modelData.name
+          tooltipText: off ? "Hidden: click to show" : "Click to hide"
+          fontSize: Style.font.caption
+          iconSize: Style.font.body
+          horizontalPadding: Style.space(7)
+          verticalPadding: Style.space(2)
+          bordered: true
+          lit: !off
+          hasCursor: root.sourceEditCursor === index
+          opacity: off ? 0.45 : 1
+          foreground: root.themeFg
+          accent: root.themeAccent
+          onClicked: { root.sourceEditCursor = index; root.toggleHidden(modelData.key) }
+        }
+      }
+    }
+    Label {
+      width: parent.width
+      visible: root.sourcesEditing
+      horizontalAlignment: Text.AlignHCenter
+      wrapMode: Text.WordWrap
+      elide: Text.ElideNone
+      font.pixelSize: Style.font.caption
+      opacity: 0.6
+      text: "Click a source to hide it or bring it back. Hidden ones stay out of search, the library and Tab."
     }
   }
 
@@ -5517,14 +6038,31 @@ BarWidget {
         height: listsClip.height
         y: (1 - root.listsShown) * height
 
+        // Whose library: the wheel (or Tab) goes through the sources.
+        SourceBar {
+          id: listsBar
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          model: root.shownSources
+          current: root.pickedSource
+          onPicked: function(key) {
+            root.pickedSource = key
+            root.listsTab = "playlists"
+          }
+          onClosed: root.listsOpen = false
+        }
+
         Item {
           id: listsHead
           anchors.left: parent.left
           anchors.right: parent.right
-          anchors.top: parent.top
-          height: listsClose.implicitHeight
+          anchors.top: listsBar.bottom
+          anchors.topMargin: Style.space(6)
+          height: Math.max(listsTabs.implicitHeight, importButton.implicitHeight)
 
           Row {
+            id: listsTabs
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(14)
@@ -5565,58 +6103,32 @@ BarWidget {
             }
           }
 
+          // Podcasts: bring subscriptions over from another app.
           DropButton {
-            id: listsClose
+            id: importButton
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            iconText: "󰅖"
-            iconSize: Math.round(Style.font.icon * 1.2)
-            tooltipText: "Close"
+            visible: root.listsTab === "playlists" && root.pickedSource === "podcast" && !root.openPlaylist
+            iconText: String.fromCodePoint(0xF0220)
+            text: "Import"
+            tooltipText: "Import podcasts from another app's OPML export (Ctrl+O)"
+            fontSize: Style.font.caption
+            iconSize: Style.font.body
+            horizontalPadding: Style.space(7)
+            verticalPadding: Style.space(2)
+            bordered: true
+            enabled: !root.importBusy
+            opacity: enabled ? 1 : 0.5
             foreground: root.themeFg
             accent: root.themeAccent
-            onClicked: root.listsOpen = false
+            onClicked: root.startImport()
           }
-        }
-
-        // Whose library: Tab goes through them.
-        SourceChips {
-          id: listsChips
-          anchors.left: parent.left
-          // Leave the Import button its corner; the buttons wrap under it.
-          anchors.right: importButton.visible ? importButton.left : parent.right
-          anchors.rightMargin: importButton.visible ? Style.space(4) : 0
-          anchors.top: listsHead.bottom
-          anchors.topMargin: Style.space(8)
-          visible: root.listsTab === "playlists" && root.sources.length > 1
-          model: root.sources
-          current: root.pickedSource
-          onPicked: function(key) { root.pickedSource = key }
-        }
-        // Podcasts: bring subscriptions over from another app.
-        DropButton {
-          id: importButton
-          anchors.right: parent.right
-          anchors.top: listsChips.top
-          visible: listsChips.visible && root.pickedSource === "podcast" && !root.openPlaylist
-          iconText: String.fromCodePoint(0xF0220)
-          text: "Import"
-          tooltipText: "Import podcasts from another app's OPML export (Ctrl+O)"
-          fontSize: Style.font.caption
-          iconSize: Style.font.body
-          horizontalPadding: Style.space(7)
-          verticalPadding: Style.space(2)
-          bordered: true
-          enabled: !root.importBusy
-          opacity: enabled ? 1 : 0.5
-          foreground: root.themeFg
-          accent: root.themeAccent
-          onClicked: root.startImport()
         }
 
         Item {
           anchors.left: parent.left
           anchors.right: parent.right
-          anchors.top: listsChips.visible ? listsChips.bottom : listsHead.bottom
+          anchors.top: listsHead.bottom
           anchors.topMargin: Style.space(8)
           anchors.bottom: parent.bottom
 
@@ -5667,6 +6179,8 @@ BarWidget {
           Item {
             anchors.fill: parent
             visible: root.listsTab === "playlists"
+            opacity: 1 - root.sourceSlide
+            transform: Translate { x: root.sourceDir * root.sourceSlide * Style.space(40) }
 
             // The library, grouped the way Spotify sorts it.
             Item {
@@ -5772,8 +6286,185 @@ BarWidget {
                 visible: root.playlistsState === "ready" && root.playlists.length > 0
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: root.playlists
+                model: root.podHead > 0 ? root.playlists.slice(root.podHead) : root.playlists
                 section.property: "section"
+
+                // The grid above the rows gets its height once its tiles
+                // exist: a list that was at its top stays at its top.
+                property real originWas: 0
+                onOriginYChanged: {
+                  if (Math.abs(contentY - originWas) < 1) contentY = originY
+                  originWas = originY
+                }
+
+                function showTile(i) {
+                  var h = headerItem
+                  var t = h ? h.tileAt(i) : null
+                  if (!t) return
+                  var top = h.y + t.mapToItem(h, 0, 0).y, bottom = top + t.height
+                  if (top < contentY) contentY = Math.max(originY, top - Style.space(4))
+                  else if (bottom > contentY + height) contentY = bottom - height + Style.space(4)
+                }
+
+                // Subscribed podcasts: a grid of their artwork.
+                header: Column {
+                  id: podGrid
+                  width: playlistList.width
+                  visible: root.podHead > 0
+                  height: visible ? implicitHeight : 0
+                  function tileAt(i) { return podTiles.itemAt(i) }
+
+                  Label {
+                    width: parent.width
+                    topPadding: Style.space(8)
+                    bottomPadding: Style.space(6)
+                    text: "Subscriptions"
+                    font.pixelSize: Style.font.caption
+                    font.capitalization: Font.AllUppercase
+                    font.letterSpacing: 1.5
+                    color: root.themed ? root.themeAccent2 : root.themeFg
+                    opacity: 0.8
+                  }
+                  // Every show's newest episodes, as one list.
+                  Item {
+                    id: latestRow
+                    width: parent.width
+                    height: Style.space(30)
+                    visible: root.podGridStart > 0
+
+                    HoverHandler { id: latestHover }
+                    Rectangle {
+                      anchors.fill: parent
+                      radius: Style.space(4)
+                      color: root.themeAccent
+                      opacity: root.listCursor === 0 ? 0.22 : (latestHover.hovered ? 0.12 : 0.06)
+                    }
+                    Label {
+                      id: latestIcon
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: String.fromCodePoint(0xF0394)
+                      font.pixelSize: Style.font.body
+                      color: root.themeAccent
+                    }
+                    Label {
+                      anchors.left: latestIcon.right
+                      anchors.leftMargin: Style.space(8)
+                      anchors.right: latestGo.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "Latest episodes"
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                    Label {
+                      id: latestGo
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(8)
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "›"
+                      font.pixelSize: Style.font.body
+                      opacity: 0.5
+                    }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.openPlaylistTracks(root.latestEntry)
+                    }
+                  }
+                  Item { width: 1; height: Style.space(8); visible: latestRow.visible }
+                  Grid {
+                    id: podGridBox
+                    columns: root.podGridCols
+                    columnSpacing: Style.space(8)
+                    rowSpacing: Style.space(8)
+                    readonly property real tileW: Math.floor((podGrid.width - (columns - 1) * columnSpacing) / columns)
+
+                    Repeater {
+                      id: podTiles
+                      model: root.podGridCount > 0 ? root.playlists.slice(root.podGridStart, root.podHead) : []
+
+                      Item {
+                        id: tile
+                        required property var modelData
+                        required property int index
+                        readonly property string feed: String(modelData.id).slice(2)
+                        readonly property bool picked: root.listCursor === index + root.podGridStart
+                        // Artwork is fetched as a tile nears the view, not
+                        // for the whole grid at once.
+                        readonly property real topY: podGrid.y + podGridBox.y + y
+                        readonly property bool inView: topY + height > playlistList.contentY - playlistList.height
+                          && topY < playlistList.contentY + playlistList.height * 2
+                        property bool seen: false
+                        onInViewChanged: if (inView) seen = true
+                        Component.onCompleted: if (inView) seen = true
+                        width: podGridBox.tileW
+                        height: tileArt.height + tileName.implicitHeight + Style.space(3)
+
+                        HoverHandler { id: tileHover }
+                        Rectangle {
+                          id: tileArt
+                          width: parent.width
+                          height: width
+                          color: root.fgFill(0.08)
+
+                          Label {
+                            anchors.centerIn: parent
+                            visible: tileImage.status !== Image.Ready
+                            text: root.sourceIcon("podcast")
+                            font.pixelSize: Math.round(parent.width * 0.36)
+                            opacity: 0.3
+                          }
+                          SizedImage {
+                            id: tileImage
+                            anchors.fill: parent
+                            crop: true
+                            url: tile.seen ? root.podArtFor(tile.feed) : ""
+                            opacity: status === Image.Ready ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Style.duration(220) } }
+                          }
+                          // The tile the pointer or the keyboard is on.
+                          Rectangle {
+                            anchors.fill: parent
+                            color: "transparent"
+                            border.color: root.themeAccent
+                            border.width: tile.picked ? Math.max(2, Style.space(2)) : tileHover.hovered ? 1 : 0
+                          }
+                        }
+                        Label {
+                          id: tileName
+                          anchors.top: tileArt.bottom
+                          anchors.topMargin: Style.space(3)
+                          width: parent.width
+                          text: tile.modelData.name
+                          font.pixelSize: Style.font.caption
+                          opacity: tile.picked || tileHover.hovered ? 1 : 0.75
+                        }
+                        MouseArea {
+                          anchors.fill: parent
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: root.openPlaylistTracks(tile.modelData)
+                        }
+                        // Unsubscribe, on the tile the pointer or keyboard is on.
+                        Rectangle {
+                          anchors.fill: tileSub
+                          visible: tileSub.visible
+                          radius: Style.space(4)
+                          color: root.themeBottom
+                          opacity: 0.85
+                        }
+                        SubToggle {
+                          id: tileSub
+                          anchors.top: tileArt.top
+                          anchors.right: tileArt.right
+                          anchors.margins: Style.space(3)
+                          feed: tile.feed
+                          visible: feed !== "" && (tileHover.hovered || tile.picked)
+                        }
+                      }
+                    }
+                  }
+                  Item { width: 1; height: Style.space(6) }
+                }
                 // The label sits in an Item: an eliding Text whose own height
                 // is bound to its implicitHeight reports a binding loop.
                 section.delegate: Item {
@@ -5799,6 +6490,8 @@ BarWidget {
                   id: plrow
                   required property var modelData
                   required property int index
+                  // Its place among all the rows, the grid's tiles before it.
+                  readonly property int at: index + root.podHead
                   width: playlistList.width
                   height: Style.space(24)
 
@@ -5807,7 +6500,7 @@ BarWidget {
                     anchors.fill: parent
                     radius: Style.space(4)
                     color: root.themeAccent
-                    opacity: root.listCursor === plrow.index ? 0.22 : (plHover.hovered ? 0.08 : 0)
+                    opacity: root.listCursor === plrow.at ? 0.22 : (plHover.hovered ? 0.08 : 0)
                   }
                   Label {
                     anchors.left: parent.left
@@ -5850,6 +6543,9 @@ BarWidget {
                     anchors.verticalCenter: parent.verticalCenter
                     feed: plrow.modelData.provider === "podcast" && /^[cf]:https?:/.test(plrow.modelData.id)
                       ? plrow.modelData.id.slice(2) : ""
+                    // Only on the row the pointer or the cursor is on: a
+                    // column of them is noise, and easy to click by mistake.
+                    visible: feed !== "" && (plHover.hovered || root.listCursor === plrow.at)
                   }
                 }
               }
@@ -5881,13 +6577,13 @@ BarWidget {
                   anchors.right: plPlay.left
                   anchors.rightMargin: Style.space(4)
                   anchors.verticalCenter: parent.verticalCenter
-                  feed: root.openPlaylist && root.openPlaylist.provider === "podcast"
+                  feed: root.openPlaylist && root.openPlaylist.provider === "podcast" && !root.latestOpen
                     ? String(root.openPlaylist.id).replace(/^[cf]:/, "") : ""
                 }
                 Label {
                   anchors.left: plBack.right
                   anchors.leftMargin: Style.space(6)
-                  anchors.right: plSub.visible ? plSub.left : plPlay.left
+                  anchors.right: plSub.visible ? plSub.left : plPlay.visible ? plPlay.left : parent.right
                   anchors.rightMargin: Style.space(6)
                   anchors.verticalCenter: parent.verticalCenter
                   text: root.openPlaylist ? root.openPlaylist.name : ""
@@ -5901,6 +6597,7 @@ BarWidget {
                   anchors.verticalCenter: parent.verticalCenter
                   iconText: "󰐊"
                   tooltipText: "Play all"
+                  visible: !root.latestOpen
                   foreground: root.themeFg
                   accent: root.themeAccent
                   enabled: root.playlistTracksState === "ready" && root.playlistTracks.length > 0
@@ -5931,6 +6628,7 @@ BarWidget {
                   iconSize: Style.font.body
                   bordered: true
                   iconText: String.fromCodePoint(0xF012D)
+                  visible: !root.latestOpen
                   text: root.showAllPlayed(root.showFeed) ? "Unmark all" : "Mark all played"
                   tooltipText: "M marks one episode, Shift+M it and all older"
                   onClicked: root.toggleShowPlayed(root.showFeed)
@@ -5947,8 +6645,9 @@ BarWidget {
                   width: parent.width - Style.space(20)
                   horizontalAlignment: Text.AlignHCenter
                   wrapMode: Text.WordWrap
-                  text: root.playlistTracksState === "loading" ? "Loading tracks…"
-                    : root.playlistTracksState === "error" ? "Couldn't load the tracks"
+                  text: root.playlistTracksState === "loading" ? (root.latestOpen ? "Checking your shows for new episodes…" : "Loading tracks…")
+                    : root.playlistTracksState === "error" ? (root.latestOpen ? "Couldn't read your shows" : "Couldn't load the tracks")
+                    : root.latestOpen && root.playlistTracks.length > 0 ? "All caught up. Show played to see them again."
                     : root.openPlaylist && root.openPlaylist.provider === "spotify" ? "Spotify doesn't share this playlist's tracks with cliamp"
                     : root.showOpen && root.playlistTracks.length > 0 ? "All played. Scroll for older ones, or show played."
                     : "Nothing in here yet"
@@ -6174,30 +6873,30 @@ BarWidget {
           anchors.fill: parent
           spacing: Style.space(6)
 
-          Item {
+          // What to search: the wheel (or Tab) goes through the sources.
+          SourceBar {
             width: parent.width
-            height: Math.max(searchField.implicitHeight, searchClose.implicitHeight)
-
-          DropButton {
-            id: searchClose
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            iconText: "󰅖"
-            iconSize: Math.round(Style.font.icon * 1.2)
-            tooltipText: "Close search"
-            foreground: root.themeFg
-            accent: root.themeAccent
-            onClicked: {
+            model: root.searchSources
+            current: root.searchSource
+            closeTip: "Close search"
+            onPicked: function(key) {
+              root.pickedSource = key
+              searchField.forceActiveFocus()
+            }
+            onClosed: {
               root.closeSearch()
               escCatcher.forceActiveFocus()
             }
           }
 
+          Item {
+            width: parent.width
+            height: searchField.implicitHeight
+
           TextField {
             id: searchField
             anchors.left: parent.left
-            anchors.right: searchClose.left
-            anchors.rightMargin: Style.space(6)
+            anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             placeholderText: root.searchPlaceholder
             foreground: root.themeFg
@@ -6247,6 +6946,9 @@ BarWidget {
                 root.closeSearch()
                 escCatcher.forceActiveFocus()
                 event.accepted = true
+              } else if (event.key === Qt.Key_E && (event.modifiers & Qt.ControlModifier)) {
+                if (!event.isAutoRepeat) root.editSources()
+                event.accepted = true
               } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier) && root.openShowFeed !== "") {
                 // Ctrl+S on a podcast's page: subscribe or unsubscribe.
                 if (!event.isAutoRepeat) root.toggleSubscribe(root.openShowFeed)
@@ -6262,21 +6964,11 @@ BarWidget {
           }
           }
 
-          // What to search: Tab goes through the sources.
-          SourceChips {
-            width: parent.width
-            visible: root.searchSources.length > 1
-            model: root.searchSources
-            current: root.searchSource
-            onPicked: function(key) {
-              root.pickedSource = key
-              searchField.forceActiveFocus()
-            }
-          }
-
           Item {
             width: parent.width
             height: searchCol.height - y
+            opacity: 1 - root.sourceSlide
+            transform: Translate { x: root.sourceDir * root.sourceSlide * Style.space(40) }
 
             // Status line: hint, loading, nothing found, error
             SetupCard {
