@@ -174,8 +174,9 @@ haven't been tested.
 - **Add to queue** with the button on a hovered track, or <kbd>Shift</kbd>
   <kbd>Enter</kbd>. Queued songs play next in the order you added them, leave
   the queue once played, and stay queued when you start another album.
-- **The Queue tab** (<kbd>Q</kbd>) shows what's coming, with queued songs right
-  under the playing one. Jump to a track, reorder or remove.
+- **The queue** (<kbd>Q</kbd>) shows what's coming, with queued songs right
+  under the playing one. Jump to a track, reorder or remove. It is a page of
+  its own, one button away from the library (<kbd>Y</kbd>) and back.
 
 ## Podcasts and radio
 

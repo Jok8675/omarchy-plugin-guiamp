@@ -449,7 +449,7 @@ BarWidget {
     sourcesEditing = false
     if (searchOpen && !browseAlbum && !browseArtist) searchField.forceActiveFocus()
   }
-  readonly property bool pickerOpen: popupOpen && (searchOpen || listsOpen)
+  readonly property bool pickerOpen: popupOpen && (searchOpen || (listsOpen && listsTab === "playlists"))
   onPickerOpenChanged: if (!pickerOpen) sourcesEditing = false
   // The picked source, or the first searchable one when it can't be searched.
   readonly property string searchSource: {
@@ -2545,7 +2545,7 @@ BarWidget {
       }
       return
     }
-    if (ctrl && k === Qt.Key_E && (searchOpen || listsOpen)) { if (!e.isAutoRepeat) editSources(); return }
+    if (ctrl && k === Qt.Key_E && (searchOpen || (listsOpen && listsTab === "playlists"))) { if (!e.isAutoRepeat) editSources(); return }
 
     if (k === Qt.Key_Escape) {
       if (keysOpen) keysOpen = false
@@ -2588,7 +2588,7 @@ BarWidget {
     if (listsOpen) {
       var rows = activeListLength()
       var inQueue = listsTab === "queue"
-      // Tab goes from the queue to the playlists, then through the sources.
+      // Tab goes from the queue to the library, then through the sources.
       if (k === Qt.Key_Tab || k === Qt.Key_Backtab) {
         if (e.isAutoRepeat) return
         if (inQueue) listsTab = "playlists"
@@ -5790,7 +5790,7 @@ BarWidget {
           anchors.right: keysButton.left
           anchors.rightMargin: Style.space(2)
           iconText: "󰲸"
-          tooltipText: "Queue & playlists (Q / Y)"
+          tooltipText: "Queue (Q) · library (Y)"
           foreground: root.themeFg
           accent: root.themeAccent
           onClicked: root.openLists(root.listsOpen ? root.listsTab : "queue")
@@ -6076,7 +6076,8 @@ BarWidget {
 
     }
 
-    // Queue & playlists: slides up over the dropdown like the other sheets.
+    // The queue, and the library: two pages of one sheet, which slides up
+    // over the dropdown like the others.
     Item {
       id: listsClip
       anchors.fill: column
@@ -6089,77 +6090,114 @@ BarWidget {
         height: listsClip.height
         y: (1 - root.listsShown) * height
 
+        // The queue is a page of its own: it is cliamp's one queue, whatever
+        // source its songs came from, so no source wheel sits over it.
+        Item {
+          id: queueBar
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          visible: root.listsTab === "queue"
+          height: visible ? Math.max(queueClose.implicitHeight, queueTitle.implicitHeight) : 0
+
+          Label {
+            id: queueTitle
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Queue"
+            font.pixelSize: Style.font.body
+            font.bold: true
+            color: root.themed ? root.themeAccent2 : root.themeFg
+          }
+          // Over to the library of the source the wheel is on.
+          DropButton {
+            anchors.right: queueClose.left
+            anchors.rightMargin: Style.space(4)
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: root.sourceIcon(root.pickedSource)
+            text: root.libraryLabel
+            tooltipText: root.sourceName(root.pickedSource) + ": " + root.libraryLabel.toLowerCase() + " (Y)"
+            fontSize: Style.font.caption
+            iconSize: Style.font.body
+            horizontalPadding: Style.space(7)
+            verticalPadding: Style.space(2)
+            bordered: true
+            foreground: root.themeFg
+            accent: root.themeAccent
+            onClicked: root.listsTab = "playlists"
+          }
+          DropButton {
+            id: queueClose
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "󰅖"
+            iconSize: Math.round(Style.font.icon * 1.2)
+            tooltipText: "Close"
+            foreground: root.themeFg
+            accent: root.themeAccent
+            onClicked: root.listsOpen = false
+          }
+        }
+
         // Whose library: the wheel (or Tab) goes through the sources.
         SourceBar {
           id: listsBar
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: parent.top
+          visible: root.listsTab === "playlists"
+          height: visible ? implicitHeight : 0
           model: root.shownSources
           current: root.pickedSource
-          onPicked: function(key) {
-            root.pickedSource = key
-            root.listsTab = "playlists"
-          }
+          onPicked: function(key) { root.pickedSource = key }
           onClosed: root.listsOpen = false
         }
 
+        // The library's own line: what it lists, and the way to the queue.
         Item {
           id: listsHead
           anchors.left: parent.left
           anchors.right: parent.right
-          anchors.top: listsBar.bottom
-          anchors.topMargin: Style.space(6)
-          height: Math.max(listsTabs.implicitHeight, importButton.implicitHeight)
+          anchors.top: root.listsTab === "queue" ? queueBar.bottom : listsBar.bottom
+          anchors.topMargin: visible ? Style.space(6) : 0
+          visible: root.listsTab === "playlists"
+          height: visible ? Math.max(listsLabel.implicitHeight, queueJump.implicitHeight) : 0
 
-          Row {
-            id: listsTabs
+          Label {
+            id: listsLabel
             anchors.left: parent.left
+            anchors.right: importButton.visible ? importButton.left : queueJump.left
+            anchors.rightMargin: Style.space(6)
             anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(14)
-
-            Repeater {
-              model: [{ key: "queue", label: "Queue" }, { key: "playlists", label: root.libraryLabel }]
-
-              Item {
-                id: tab
-                required property var modelData
-                readonly property bool active: root.listsTab === modelData.key
-                width: tabText.implicitWidth
-                height: tabText.implicitHeight + Style.space(6)
-
-                Label {
-                  id: tabText
-                  text: tab.modelData.label
-                  font.pixelSize: Style.font.body
-                  font.bold: tab.active
-                  color: tab.active && root.themed ? root.themeAccent2 : root.themeFg
-                  opacity: tab.active ? 1 : 0.55
-                }
-                Rectangle {
-                  anchors.left: parent.left
-                  anchors.right: parent.right
-                  anchors.bottom: parent.bottom
-                  height: Math.max(2, Style.space(2))
-                  radius: height / 2
-                  color: root.themeAccent
-                  visible: tab.active
-                }
-                MouseArea {
-                  anchors.fill: parent
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.listsTab = tab.modelData.key
-                }
-              }
-            }
+            text: root.libraryLabel
+            font.pixelSize: Style.font.body
+            font.bold: true
+            color: root.themed ? root.themeAccent2 : root.themeFg
+          }
+          DropButton {
+            id: queueJump
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "󰲸"
+            text: "Queue"
+            tooltipText: "The queue (Q)"
+            fontSize: Style.font.caption
+            iconSize: Style.font.body
+            horizontalPadding: Style.space(7)
+            verticalPadding: Style.space(2)
+            bordered: true
+            foreground: root.themeFg
+            accent: root.themeAccent
+            onClicked: root.listsTab = "queue"
           }
 
           // Podcasts: bring subscriptions over from another app.
           DropButton {
             id: importButton
-            anchors.right: parent.right
+            anchors.right: queueJump.left
+            anchors.rightMargin: Style.space(4)
             anchors.verticalCenter: parent.verticalCenter
-            visible: root.listsTab === "playlists" && root.pickedSource === "podcast" && !root.openPlaylist
+            visible: root.pickedSource === "podcast" && !root.openPlaylist
             iconText: String.fromCodePoint(0xF0220)
             text: "Import"
             tooltipText: "Import podcasts from another app's OPML export (Ctrl+O)"
