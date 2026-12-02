@@ -1733,7 +1733,7 @@ BarWidget {
   ]
 
   // The desktop-wide binds for this widget, read from Hyprland so a rebind
-  // shows up: any bind whose description starts with "cliamp".
+  // shows up: any bind whose description starts with "guiamp".
   property var globalKeys: []
   // In each section the descriptions line up after its widest keys. Short
   // entries sit two to a row ({ pair: [a, b] }); the second of each pair
@@ -1751,13 +1751,13 @@ BarWidget {
     for (var i = 0; i < list.length; i++) {
       var b = list[i]
       var desc = String(b && b.description || "")
-      if (!/^cliamp\b/i.test(desc) || b.mouse || !b.key) continue
+      if (!/^guiamp\b/i.test(desc) || b.mouse || !b.key) continue
       var caps = []
       for (var m = 0; m < mods.length; m++) if (b.modmask & mods[m][0]) caps.push(mods[m][1])
       caps.push(String(b.key).length === 1 ? String(b.key).toUpperCase() : String(b.key))
       var label = bindLabels[desc.toLowerCase()]
       if (!label) {
-        label = desc.replace(/^cliamp\s*/i, "")
+        label = desc.replace(/^guiamp\s*/i, "")
         label = label.charAt(0).toUpperCase() + label.slice(1)
       }
       out.push({ k: caps, d: label })
