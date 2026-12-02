@@ -1,6 +1,6 @@
 # guiamp
 
-**Your music, one click from the Omarchy bar.**
+**Your music and podcasts in the Omarchy bar.**
 
 guiamp puts the [cliamp](https://github.com/bjarneo/cliamp) terminal music
 player in your Omarchy bar. The playing track sits beside the clock with a live
