@@ -16,16 +16,30 @@ bindings="$HOME/.config/hypr/bindings.lua"
 marker="-- guiamp"
 end_marker="-- end guiamp"
 
+# Write stdin to file $1. A file already there with other contents is one of
+# yours: it is kept beside it as a .bak copy, never overwritten unseen.
+put_file() {
+  local dest=$1 new
+  new=$(mktemp)
+  cat >"$new"
+  if [[ -f $dest ]] && ! cmp -s "$new" "$dest"; then
+    cp -p "$dest" "$dest.bak.$(date +%s)"
+    echo "Kept the $dest you already had as a .bak copy."
+  fi
+  install -m 644 "$new" "$dest"
+  rm -f "$new"
+}
+
 install_service() {
   for tool in tmux cliamp; do
     command -v "$tool" >/dev/null || { echo "needs $tool"; exit 1; }
   done
   mkdir -p "$HOME/.config/cliamp" "$HOME/.config/systemd/user"
-  cp "$here/extras/tmux.conf" "$HOME/.config/cliamp/tmux.conf"
+  put_file "$HOME/.config/cliamp/tmux.conf" <"$here/extras/tmux.conf"
   # The unit names /usr/bin; point it at wherever tmux and cliamp really are
   # (cliamp is often in ~/.local/bin).
   sed -e "s#/usr/bin/tmux#$(command -v tmux)#g" -e "s#/usr/bin/cliamp#$(command -v cliamp)#g" \
-    "$here/extras/cliamp-daemon.service" > "$HOME/.config/systemd/user/cliamp-daemon.service"
+    "$here/extras/cliamp-daemon.service" | put_file "$HOME/.config/systemd/user/cliamp-daemon.service"
   systemctl --user daemon-reload
   systemctl --user enable cliamp-daemon.service
   if pgrep -u "$USER" -x cliamp >/dev/null; then

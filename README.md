@@ -86,7 +86,10 @@ in the colors of the album cover.
 ## Install
 
 You need [Omarchy](https://omarchy.org) with shell plugins (built and tested on
-4.5) and [cliamp](https://github.com/bjarneo/cliamp).
+4.5) and [cliamp](https://github.com/bjarneo/cliamp), which does the playing.
+Everything else the plugin uses already comes with Omarchy: `curl` and
+ImageMagick for covers and their colors, `systemd-inhibit` and `gdbus` to pause
+before sleep, `notify-send`, and `tmux` and `jq` for the optional extras.
 
 ```bash
 omarchy plugin add https://github.com/Jok8675/omarchy-plugin-guiamp.git --enable
@@ -209,6 +212,11 @@ From the plugin's folder, `~/.config/omarchy/plugins/jok.guiamp`:
 ./setup.sh podcasts <file.opml>   # import podcasts without opening the player
 ```
 
+The script changes nothing until you run it. `keys` backs up `bindings.lua`
+before adding to it. `service` installs a systemd user unit and a tmux config
+for it; if you already have files by those names, they are kept as `.bak`
+copies.
+
 `service` runs cliamp in a hidden session that starts with your desktop, so
 closing cliamp's window doesn't stop the music. To really quit, press
 <kbd>q</kbd> in cliamp; the service starts a fresh one a moment later.
@@ -281,7 +289,11 @@ omarchy-shell jok.guiamp importOpml /full/path.opml  # import podcasts
 ```bash
 ~/.config/omarchy/plugins/jok.guiamp/setup.sh remove   # only if you used the extras
 omarchy plugin remove jok.guiamp
+rm -rf ~/.local/state/jok.guiamp ~/.cache/jok.guiamp   # its saved state and cover cache
 ```
+
+cliamp and its settings are left alone. If you used **Set up Spotify**, the
+copy of cliamp's config from before is beside it as `config.toml.bak.*`.
 
 ## Credits
 
