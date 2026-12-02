@@ -4,7 +4,7 @@
   "name": "guiamp",
   "version": "1.4.0",
   "author": "omarchy-plugin-guiamp contributors",
-  "description": "A miniplayer for cliamp in the Omarchy bar: album-colored dropdown with cover flip, lyrics, search and playlists for every cliamp source (Spotify, radio, podcasts, channels), queue, and full keyboard control",
+  "description": "Your music in the Omarchy bar. A cliamp player with a live visualizer and synced lyrics beside the clock, and a dropdown that takes its colors from the album cover. Flip the cover for the tracklist, search Spotify, radio, podcasts and SoundCloud, queue what's next, follow your theme, all from the keyboard.",
   "kinds": [
     "bar-widget"
   ],
