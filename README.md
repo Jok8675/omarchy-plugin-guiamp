@@ -136,6 +136,14 @@ and keep the music going after you close cliamp's window.
   songs and albums; an album opens to its tracklist. Click the album or artist
   name in the player to go straight to them. Your recent searches wait under
   the empty search box, each source with its own.
+- **Play, or add to the queue.** A track picked in an album or a playlist
+  plays that album or playlist from there. A song picked from search plays
+  right away, and what you were listening to carries on after it. To let the
+  current track finish first, add the song to the queue instead: hover a
+  track and click the add button, or press <kbd>Shift</kbd> <kbd>Enter</kbd>
+  on it. Queued songs play next, in the order you added them, show right
+  under the playing track in the Queue tab, leave the queue once played, and
+  stay queued when you start another album.
 - **Queue and playlists.** See what's coming up, jump to a track, reorder or
   remove tracks. Browse a source's library and play any of it.
 - **The usual controls:** play, pause, seek, shuffle, repeat, and a volume slider
@@ -330,6 +338,11 @@ plays or opens, <kbd>Tab</kbd> goes from the queue to the playlists and then
 through the sources (<kbd>Q</kbd> goes back to the queue), <kbd>Shift</kbd>
 <kbd>↑</kbd> <kbd>↓</kbd> moves a track in the queue, <kbd>Del</kbd> removes it.
 
+**Add to the queue:** <kbd>Shift</kbd> <kbd>Enter</kbd> on a song in search, an
+album's or playlist's track, or a track on the back of the cover adds it to
+the queue instead of playing it. It plays next; the Queue tab lists it under
+the playing track, marked **Up next**.
+
 **Episodes:** on a show's page in the Shows tab, <kbd>M</kbd> marks the picked
 episode played or not, and <kbd>Shift</kbd> <kbd>M</kbd> marks it and all
 older ones played.
@@ -341,7 +354,8 @@ results) or the one playing; in the Shows tab, <kbd>Ctrl</kbd> <kbd>O</kbd>
 imports an OPML file.
 
 **From scripts:** `omarchy-shell cliamp.miniplayer search` opens to search,
-`omarchy-shell shell toggle cliamp.miniplayer` opens or closes the player, and
+`omarchy-shell shell toggle cliamp.miniplayer` opens or closes the player,
+`omarchy-shell cliamp.miniplayer isOpen` says whether it is open, and
 `omarchy-shell cliamp.miniplayer importOpml <full path>` imports podcasts.
 
 ## Privacy and how it works

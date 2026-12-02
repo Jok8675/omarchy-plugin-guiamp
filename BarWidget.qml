@@ -187,6 +187,8 @@ BarWidget {
     target: "cliamp.miniplayer"
     function search() { root.openToSearch() }
     function toggle() { root.popupOpen = !root.popupOpen }
+    // omarchy-shell cliamp.miniplayer isOpen: "true" while the dropdown is open.
+    function isOpen(): string { return root.popupOpen ? "true" : "false" }
     // The open/close hotkey's release (see ~/.config/hypr/bindings.lua): a
     // hold past keysPeekMs was a peek, so the dropdown closes again.
     function release() { root.peekRelease() }
@@ -610,6 +612,37 @@ BarWidget {
 
   property var queueTracks: []
   property int queueIndex: -1
+  // The queue as shown: songs waiting to play next sit right under the
+  // playing one, in their order, wherever cliamp keeps them in its list
+  // (it appends them at the end). Each row knows its real place (`at`).
+  property var queueRows: []
+  function buildQueueRows(tracks, index) {
+    var rows = [], waiting = []
+    for (var i = 0; i < tracks.length; i++)
+      if (tracks[i].queue_position > 0 && i !== index) waiting.push({ track: tracks[i], at: i, waiting: true, first: false })
+    waiting.sort(function(a, b) { return a.track.queue_position - b.track.queue_position })
+    if (waiting.length > 0) waiting[0].first = true
+    var placed = index < 0 || index >= tracks.length
+    if (placed) rows = waiting.slice()
+    for (var j = 0; j < tracks.length; j++) {
+      if (!(tracks[j].queue_position > 0) || j === index) rows.push({ track: tracks[j], at: j, waiting: false, first: false })
+      if (j === index) rows = rows.concat(waiting)
+    }
+    return rows
+  }
+  function setQueue(tracks, index, keep) {
+    var put = function() {
+      root.queueTracks = tracks
+      root.queueIndex = index
+      root.queueRows = root.buildQueueRows(tracks, index)
+    }
+    if (keep) keepScroll(queueList, put)
+    else put()
+  }
+  function currentQueueRow() {
+    for (var i = 0; i < queueRows.length; i++) if (queueRows[i].at === queueIndex) return i
+    return 0
+  }
   property string queueState: "idle"  // idle | loading | ready | error
   property bool queuePlaced: false    // scrolled to the current track yet
   property var playlists: []
@@ -685,14 +718,14 @@ BarWidget {
   }
 
   function activeListLength() {
-    if (listsTab === "queue") return queueTracks.length
+    if (listsTab === "queue") return queueRows.length
     return openPlaylist ? plShown.length : playlists.length
   }
 
   function activateListRow(i) {
     if (listsTab === "queue") { if (i >= 0) playQueueRow(i); return }
     // An episode plays on its own; anything else plays its list from there.
-    if (showOpen) { if (i >= 0 && i < plShown.length) playAlbumTrack(plShown[i]); return }
+    if (showOpen) { if (i >= 0 && i < plShown.length) playOnly(plShown[i]); return }
     if (openPlaylist) { playPlaylist(openPlaylist, Math.max(0, i)); return }
     if (i >= 0 && i < playlists.length) openPlaylistTracks(playlists[i])
   }
@@ -711,22 +744,24 @@ BarWidget {
     }
     var out = []
     for (var i = 0; i < r.tracks.length; i++) if (r.tracks[i]) out.push(r.tracks[i])
-    if (queuePlaced) keepScroll(queueList, function() { root.queueTracks = out })
-    else queueTracks = out
     // cliamp leaves out an index of 0.
     var idx = Number(r.index)
-    queueIndex = out.length === 0 ? -1 : (isFinite(idx) ? idx : 0)
+    setQueue(out, out.length === 0 ? -1 : (isFinite(idx) ? idx : 0), queuePlaced)
     queueState = "ready"
     if (!queuePlaced && queueIndex >= 0) {
       queuePlaced = true
-      Qt.callLater(function() { queueList.positionViewAtIndex(root.queueIndex, ListView.Center) })
+      Qt.callLater(function() { queueList.positionViewAtIndex(root.currentQueueRow(), ListView.Center) })
     }
   }
 
   function playQueueRow(i) {
-    if (i < 0 || i >= queueTracks.length) return
-    Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "--params", JSON.stringify({ index: i })])
-    queueIndex = i
+    var row = queueRows[i]
+    if (!row) return
+    // The song that's up next is skipped to, so cliamp plays it as queued:
+    // jumped to, it would stay waiting and play a second time.
+    if (row.waiting && row.first) runOps([["next", {}]])
+    else Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "--params", JSON.stringify({ index: row.at })])
+    if (!row.waiting) setQueue(queueTracks, row.at, true)
     refreshSoon.restart()
     queueRefreshSoon.restart()
   }
@@ -746,30 +781,41 @@ BarWidget {
   }
 
   function removeQueueRow(i) {
-    if (i < 0 || i >= queueTracks.length) return
-    Quickshell.execDetached(["cliamp", "remote", "call", "queue.remove", "--params", JSON.stringify({ index: i })])
+    var row = queueRows[i]
+    if (!row) return
+    Quickshell.execDetached(["cliamp", "remote", "call", "queue.remove", "--params", JSON.stringify({ index: row.at })])
     var next = queueTracks.slice()
-    next.splice(i, 1)
-    keepScroll(queueList, function() { root.queueTracks = next })
-    if (i < queueIndex) queueIndex--
-    if (listCursor >= next.length) listCursor = next.length - 1
+    next.splice(row.at, 1)
+    // The songs waiting behind it move up.
+    if (row.waiting) next = next.map(function(t) {
+      return t.queue_position > row.track.queue_position ? Object.assign({}, t, { queue_position: t.queue_position - 1 }) : t
+    })
+    setQueue(next, row.at < queueIndex ? queueIndex - 1 : queueIndex, true)
+    if (listCursor >= queueRows.length) listCursor = queueRows.length - 1
     queueRefreshSoon.restart()
-    queueRefresh.restart()
   }
 
-  function moveQueueRow(i, to) {
-    if (i < 0 || i >= queueTracks.length || to < 0 || to >= queueTracks.length || to === i) return
-    Quickshell.execDetached(["cliamp", "remote", "call", "queue.move", "--params", JSON.stringify({ index: i, to: to })])
+  // Move a track one row up or down (by: -1 or 1), past any songs waiting
+  // to play next: those keep the order they were added in.
+  function moveQueueRow(i, by) {
+    var row = queueRows[i]
+    if (!row || row.waiting) return
+    var j = i + by
+    while (j >= 0 && j < queueRows.length && queueRows[j].waiting) j += by
+    if (j < 0 || j >= queueRows.length) return
+    var from = row.at, to = queueRows[j].at
+    Quickshell.execDetached(["cliamp", "remote", "call", "queue.move", "--params", JSON.stringify({ index: from, to: to })])
     var next = queueTracks.slice()
-    var t = next.splice(i, 1)[0]
+    var t = next.splice(from, 1)[0]
     next.splice(to, 0, t)
-    keepScroll(queueList, function() { root.queueTracks = next })
-    if (queueIndex === i) queueIndex = to
-    else if (i < queueIndex && to >= queueIndex) queueIndex--
-    else if (i > queueIndex && to <= queueIndex) queueIndex++
-    if (listCursor === i) listCursor = to
+    var cur = queueIndex
+    if (cur === from) cur = to
+    else if (from < cur && to >= cur) cur--
+    else if (from > cur && to <= cur) cur++
+    setQueue(next, cur, true)
+    // The keyboard row follows the track.
+    if (listCursor === i) for (var k = 0; k < queueRows.length; k++) if (queueRows[k].track === t) { listCursor = k; break }
     queueRefreshSoon.restart()
-    queueRefresh.restart()
   }
 
   Process {
@@ -1148,16 +1194,19 @@ BarWidget {
   }
 
   // The playlist replaces the queue, then playback jumps to track `index`,
-  // so skipping carries on through the playlist. Shows the queue after.
+  // so skipping carries on through the playlist. Songs waiting to play next
+  // are kept. Shows the queue after.
   function playPlaylist(pl, index) {
     if (!pl) return
-    Quickshell.execDetached(["sh", "-c",
-      'cliamp remote call --wait "$3" --params "$1" >/dev/null && cliamp remote call --wait queue.play --params "$2" >/dev/null',
-      "sh", JSON.stringify(pl.isAlbum ? { provider: pl.provider, album: pl.albumId } : { provider: pl.provider || "spotify", playlist: pl.id }),
-      JSON.stringify({ index: Math.max(0, index) }), pl.isAlbum ? "provider.load_album" : "provider.load"])
+    var load = pl.isAlbum ? ["provider.load_album", { provider: pl.provider, album: pl.albumId }]
+      : ["provider.load", { provider: pl.provider || "spotify", playlist: pl.id }]
+    var at = Math.max(0, index)
+    withQueue(function(q) {
+      root.runOps([load, ["queue.play", { index: at }]].concat(root.requeueOps(root.pendingOf(q))))
+    })
     queuePlaced = false
     queueState = "loading"
-    queueTracks = []
+    setQueue([], -1, false)
     listsTab = "queue"
     refreshSoon.restart()
     playlistLoadedRefresh.restart()
@@ -1298,8 +1347,7 @@ BarWidget {
   function playMyStation(st) {
     var track = { title: st.name, path: st.url, stream: true, realtime: true }
     if (st.meta && Object.keys(st.meta).length > 0) track.provider_meta = st.meta
-    Quickshell.execDetached(["cliamp", "remote", "call", "track.play", "--params", JSON.stringify({ track: track })])
-    refreshSoon.restart()
+    playOnly(track)
   }
   function takeFavsFrom(list) {
     var m = {}
@@ -1673,6 +1721,7 @@ BarWidget {
       ] },
       { title: "Lists, search & tracklist", keys: [
         { pair: [{ k: ["↑", "↓"], d: "Pick" }, { k: ["Enter"], d: "Open" }] },
+        { k: ["Shift", "Enter"], d: "Add to queue: it plays next" },
         { pair: [{ k: ["Shift", "↑", "↓"], d: "Move" }, { k: ["Del"], d: "Remove" }] },
         { pair: [{ k: ["Ctrl", "S"], d: "Sub / ★" }, { k: ["Ctrl", "O"], d: "Import" }] },
         { pair: [{ k: ["Ctrl", "F"], d: "Search" }, { k: ["Bksp"], d: "Up" }] },
@@ -1878,6 +1927,8 @@ BarWidget {
   onCurrentPathChanged: {
     staleTries = 0
     refreshStatus()
+    sweepSoon.restart()
+    queueRefreshSoon.restart()
     if (podEndingPath !== "" && podEndingPath !== currentPath) {
       podEndingPath = ""
       podStop.stop()
@@ -1934,7 +1985,6 @@ BarWidget {
   property string backProvider: "spotify"
   readonly property bool canFlip: playingSource === "spotify" || playingSource === "podcast"
     || (playingSource === "" && album !== "" && hasSpotify)
-  property var queuePaths: ({})
   readonly property string albumKey: album + "\u0001" + artist
   readonly property string currentPath: {
     var md = player ? player.metadata : null
@@ -1967,7 +2017,7 @@ BarWidget {
     if (i < 0 || i >= backTracks.length) return
     if (i !== trackList.currentIndex) {
       trackList.currentIndex = i
-      playFromAlbum(backAlbumId, backTracks[i], i, backProvider)
+      playFromAlbum(backAlbumId, backTracks[i], i, backProvider, backTracks)
     }
     flipped = false
   }
@@ -1993,10 +2043,10 @@ BarWidget {
     if (r.kind === "recent") {
       useRecent(r.item)
     } else if (r.kind === "track") {
-      playFromAlbum(browseAlbum.id, r.item, i, browseAlbum.provider)
+      playFromAlbum(browseAlbum.id, r.item, i, browseAlbum.provider, browseTracks)
       finishSearch()
     } else if (r.kind === "song") {
-      playAlbumTrack(r.item)
+      playNow(r.item)
       finishSearch()
     } else if (r.kind === "album") {
       openBrowse(r.item)
@@ -2005,6 +2055,11 @@ BarWidget {
       openArtist(r.item)
       searchCursor = -1
     }
+  }
+  // Shift+Enter: the picked song goes to the queue, and search stays open.
+  function queueSearchRow(i) {
+    var r = kbRows()[i]
+    if (r && (r.kind === "song" || r.kind === "track")) addToQueue(r.item)
   }
   onSearchRowsChanged: if (!browseArtist && !browseAlbum) searchCursor = -1
   // Keep the keyboard cursor in view.
@@ -2141,13 +2196,19 @@ BarWidget {
       }
       if (k === Qt.Key_Up || k === Qt.Key_Down) {
         var step = k === Qt.Key_Down ? 1 : -1
-        if (shift && inQueue) { if (listCursor >= 0) moveQueueRow(listCursor, listCursor + step); return }
+        if (shift && inQueue) { if (listCursor >= 0) moveQueueRow(listCursor, step); return }
         if (rows === 0) return
-        if (listCursor < 0) listCursor = inQueue ? Math.max(0, Math.min(rows - 1, queueIndex)) : 0
+        if (listCursor < 0) listCursor = inQueue ? Math.max(0, Math.min(rows - 1, currentQueueRow())) : 0
         else listCursor = Math.max(0, Math.min(rows - 1, listCursor + step))
         return
       }
-      if (k === Qt.Key_Return || k === Qt.Key_Enter) { if (!e.isAutoRepeat) activateListRow(listCursor); return }
+      if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+        if (e.isAutoRepeat) return
+        // Shift+Enter on a playlist's track: to the queue instead.
+        if (!shift) activateListRow(listCursor)
+        else if (!inQueue && openPlaylist && listCursor >= 0 && listCursor < plShown.length) addToQueue(plShown[listCursor])
+        return
+      }
       if (inQueue && k === Qt.Key_Delete) { if (listCursor >= 0 && !e.isAutoRepeat) removeQueueRow(listCursor); return }
       if (k === Qt.Key_Backspace && !inQueue && openPlaylist) { openPlaylist = null; return }
       // M: the picked episode played or not; Shift+M: it and all older ones played.
@@ -2175,7 +2236,11 @@ BarWidget {
         searchCursor = stepSearchCursor(-1)
         if (searchCursor < 0) searchField.forceActiveFocus()
       }
-      else if (k === Qt.Key_Return || k === Qt.Key_Enter) activateSearchRow(searchCursor)
+      else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+        if (e.isAutoRepeat) return
+        if (shift) queueSearchRow(searchCursor)
+        else activateSearchRow(searchCursor)
+      }
       else if (k === Qt.Key_Backspace || (e.text && e.text.length === 1 && e.text >= " " && !ctrl)) {
         // Typing goes back to the box.
         searchCursor = -1
@@ -2195,7 +2260,9 @@ BarWidget {
         return
       }
       if (k === Qt.Key_Return || k === Qt.Key_Enter) {
-        playBackRow(backCursor >= 0 ? backCursor : trackList.currentIndex)
+        if (e.isAutoRepeat) return
+        if (!shift) playBackRow(backCursor >= 0 ? backCursor : trackList.currentIndex)
+        else if (backCursor >= 0 && backCursor < backTracks.length) addToQueue(backTracks[backCursor])
         return
       }
     }
@@ -2244,7 +2311,6 @@ BarWidget {
   }
 
   function loadBack() {
-    loadQueuePaths()
     if (backKey === albumKey && backState !== "error" && backState !== "none") return
     backKey = albumKey
     backTracks = []
@@ -2361,54 +2427,204 @@ BarWidget {
     backState = out.length > 0 ? "ready" : "error"
   }
 
-  function loadQueuePaths() {
-    rerun(queueFetch)
+  // ---- play, or add to the queue ------------------------------------------
+  //
+  // Three separate things, as in most players:
+  //  - a track picked inside an album or a playlist plays that list from
+  //    there: the list replaces the queue;
+  //  - a song picked on its own (search results) plays right away, and what
+  //    was playing carries on after it;
+  //  - adding to the queue never changes what's playing.
+  //
+  // What cliamp gives to build them with: track.play appends a track to the
+  // end of its list and plays it there (so picks pile up, and the list ends
+  // after them); track.queue appends it marked to play next (queue_position,
+  // in the order added), and after those cliamp goes back to where it was.
+  // So a song played on its own is queued in front and skipped to. Songs
+  // queued here are tagged, and taken out of the list once they've played;
+  // cliamp would keep them at the end, where they'd come round again.
+
+  // Every action looks at the queue first: what is waiting to play next, and
+  // whether the queue already is the album asked for. fn gets
+  // { tracks, index, rev }, or null when cliamp didn't answer.
+  property var queueAsks: []
+  function withQueue(fn) {
+    queueAsks = queueAsks.concat([{ fn: fn, at: Date.now() }])
+    if (!queueAsk.running) queueAsk.running = true
+  }
+  function answerQueueAsks(raw) {
+    var q = null
+    try {
+      var d = cleanJson(JSON.parse(String(raw || "")))
+      var r = d && d.job && d.job.state === "succeeded" ? d.job.result : null
+      if (r && Array.isArray(r.tracks)) {
+        // cliamp leaves out an index of 0.
+        var idx = Number(r.index)
+        q = { tracks: r.tracks, index: r.tracks.length === 0 ? -1 : (isFinite(idx) ? idx : 0),
+              rev: Number(d.job.snapshot && d.job.snapshot.playlist_revision) }
+      }
+    } catch (e) {}
+    var asks = queueAsks
+    queueAsks = []
+    // An ask left over from a request that never came back is dropped: its
+    // click was long ago.
+    for (var i = 0; i < asks.length; i++) if (Date.now() - asks[i].at < 5000) asks[i].fn(q)
+  }
+  Process {
+    id: queueAsk
+    command: ["cliamp", "remote", "call", "--wait", "queue.list", "--params", "{\"offset\":0,\"limit\":5000}"]
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.answerQueueAsks(text) }
   }
 
-  function takeQueue(raw) {
-    var r = jobResult(raw)
-    var list = r && Array.isArray(r.tracks) ? r.tracks : []
-    var map = {}
-    for (var i = 0; i < list.length; i++) {
-      var t = list[i]
-      if (t && typeof t.path === "string" && map[t.path] === undefined) map[t.path] = Number(t.index)
+  // Run cliamp operations ([name, params]) one after another, stopping at
+  // the first that fails.
+  function runOps(ops) {
+    var args = ["sh", "-c",
+      'while [ $# -ge 2 ]; do cliamp remote call --wait "$1" --params "$2" >/dev/null 2>&1 || exit 1; shift 2; done', "sh"]
+    for (var i = 0; i < ops.length; i++) args.push(ops[i][0], JSON.stringify(ops[i][1] || {}))
+    Quickshell.execDetached(args)
+  }
+  function afterPlay() {
+    refreshSoon.restart()
+    queueRefreshSoon.restart()
+    queueRefresh.restart()
+  }
+
+  // A track as cliamp takes it back: without its place in the list.
+  function bareTrack(t) {
+    var o = {}
+    for (var k in t) if (k !== "index" && k !== "queue_position") o[k] = t[k]
+    return o
+  }
+  // The mark on songs queued here, kept in the track's own details.
+  readonly property string queuedTag: "miniplayer.queued"
+  function taggedTrack(t) {
+    var o = bareTrack(t), m = {}
+    if (o.provider_meta && typeof o.provider_meta === "object") for (var k in o.provider_meta) m[k] = o.provider_meta[k]
+    m[queuedTag] = "1"
+    o.provider_meta = m
+    return o
+  }
+  function queuedHere(t) {
+    return !!t && !!t.provider_meta && typeof t.provider_meta === "object" && t.provider_meta[queuedTag] === "1"
+  }
+  // The songs waiting to play next, in their order, with their places.
+  function pendingOf(q) {
+    var out = []
+    if (q) for (var i = 0; i < q.tracks.length; i++) {
+      var t = q.tracks[i]
+      if (t && t.queue_position > 0) out.push({ at: i, track: t })
     }
-    queuePaths = map
+    out.sort(function(a, b) { return a.track.queue_position - b.track.queue_position })
+    return out
+  }
+  // Queue them again, after something replaced the list.
+  function requeueOps(pending) {
+    return pending.map(function(p) { return ["track.queue", { track: root.bareTrack(p.track) }] })
+  }
+  // Take tracks out of the list, last first so the places hold. Only if the
+  // list is still the one that was read: two bars on two monitors must not
+  // both remove "track 7".
+  function removeOps(places, rev) {
+    var sorted = places.slice().sort(function(a, b) { return b - a })
+    return sorted.map(function(at, n) {
+      return ["queue.remove", n === 0 && isFinite(rev) ? { index: at, if_revision: rev } : { index: at }]
+    })
+  }
+
+  // Whether the queue already is this album, with the track at its place
+  // (songs added to the queue may follow it).
+  function queueHoldsAlbum(q, tracks, index, t) {
+    var n = tracks ? tracks.length : 0
+    if (!q || n === 0 || q.tracks.length < n || index >= n) return false
+    var at = function(i) { return q.tracks[i] ? q.tracks[i].path : undefined }
+    return at(0) === tracks[0].path && at(n - 1) === tracks[n - 1].path && at(index) === t.path
   }
 
   // Play track `index` of an album as the album: the album replaces the
   // queue (cliamp loads it and starts at its first track), then playback
   // jumps to the chosen track, so skipping carries on through the album.
-  // A track already in the queue is just jumped to. A podcast episode plays
-  // on its own: running on into the show's older episodes isn't wanted.
-  function playFromAlbum(albumId, t, index, provider) {
+  // When the queue already is this album, the track is just jumped to.
+  // A podcast episode plays on its own: running on into the show's older
+  // episodes isn't wanted.
+  function playFromAlbum(albumId, t, index, provider, tracks) {
     provider = provider || "spotify"
-    var idx = queuePaths[t.path]
-    if (idx !== undefined && isFinite(idx)) {
-      Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "--params", JSON.stringify({ index: idx })])
-    } else if (provider !== "podcast" && typeof albumId === "string" && albumId !== "" && albumId.length <= 1024 && index >= 0) {
-      Quickshell.execDetached(["sh", "-c",
-        'cliamp remote call --wait provider.load_album --params "$1" >/dev/null && cliamp remote call --wait queue.play --params "$2" >/dev/null',
-        "sh", JSON.stringify({ provider: provider, album: albumId }), JSON.stringify({ index: index })])
-    } else {
-      playAlbumTrack(t)
-      return
-    }
-    refreshSoon.restart()
-    queueRefresh.restart()
+    var asAlbum = provider !== "podcast" && typeof albumId === "string" && albumId !== "" && albumId.length <= 1024 && index >= 0
+    if (!asAlbum) { playOnly(t); return }
+    withQueue(function(q) {
+      if (root.queueHoldsAlbum(q, tracks, index, t)) root.runOps([["queue.play", { index: index }]])
+      else root.runOps([["provider.load_album", { provider: provider, album: albumId }], ["queue.play", { index: index }]]
+        .concat(root.requeueOps(root.pendingOf(q))))
+      root.afterPlay()
+    })
   }
 
-  // Re-read the queue once an album load has settled.
-  Timer { id: queueRefresh; interval: 2000; onTriggered: root.loadQueuePaths() }
+  // After a play: the queue tab, and the sweep below.
+  Timer { id: queueRefresh; interval: 2000; onTriggered: root.sweepQueue() }
 
-  function playAlbumTrack(t) {
-    var idx = queuePaths[t.path]
-    if (idx !== undefined && isFinite(idx))
-      Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "--params", JSON.stringify({ index: idx })])
-    else
-      Quickshell.execDetached(["cliamp", "remote", "call", "track.play", "--params", JSON.stringify({ track: t })])
-    refreshSoon.restart()
+  // Play one thing as the whole queue: an episode or a station. Songs
+  // waiting to play next are kept.
+  function playOnly(t) {
+    if (!t) return
+    withQueue(function(q) {
+      root.runOps([["queue.clear", {}], ["track.play", { track: t }]].concat(root.requeueOps(root.pendingOf(q))))
+      root.afterPlay()
+    })
   }
+
+  // Play a song now, without giving up what was playing: it goes to the
+  // front of the songs waiting and is skipped to; afterwards cliamp carries
+  // on where it was, and the song leaves the queue (see sweepQueue).
+  function playNow(t) {
+    if (!queueable(t)) { playOnly(t); return }
+    withQueue(function(q) {
+      if (!q || q.tracks.length === 0) {
+        // Nothing loaded: the song is the queue.
+        root.runOps([["queue.clear", {}], ["track.play", { track: t }]])
+      } else {
+        // The songs already waiting step out and line up again behind it.
+        var pending = root.pendingOf(q)
+        root.runOps(root.removeOps(pending.map(function(p) { return p.at }), q.rev)
+          .concat([["track.queue", { track: root.taggedTrack(t) }]])
+          .concat(root.requeueOps(pending))
+          .concat([["next", {}]]))
+      }
+      root.afterPlay()
+    })
+  }
+
+  // Add a track to the queue: cliamp plays it after the current track (in
+  // the order added, when there are several), then carries on where it was.
+  // Stations and episodes are played, not queued.
+  function queueable(t) {
+    return !!t && typeof t.path === "string" && t.path !== "" && !t.realtime && !t.stream && episodeKey(t) === ""
+  }
+  property string queuedPath: ""   // the track just added: its row shows a check for a moment
+  Timer { id: queuedFade; interval: 1800; onTriggered: root.queuedPath = "" }
+  function addToQueue(t) {
+    if (!queueable(t)) return
+    runOps([["track.queue", { track: taggedTrack(t) }]])
+    queuedPath = t.path
+    queuedFade.restart()
+    queueRefreshSoon.restart()
+  }
+
+  // Songs queued here leave the list once they've played: any that carries
+  // the tag, isn't waiting any more and isn't the one playing.
+  function sweepQueue() {
+    withQueue(function(q) {
+      if (!q || !isFinite(q.rev)) return
+      var played = []
+      for (var i = 0; i < q.tracks.length; i++) {
+        var t = q.tracks[i]
+        if (root.queuedHere(t) && !(t.queue_position > 0) && i !== q.index) played.push(i)
+      }
+      if (played.length === 0) return
+      root.runOps(root.removeOps(played, q.rev))
+      queueRefreshSoon.restart()
+    })
+  }
+  Timer { id: sweepSoon; interval: 1200; onTriggered: root.sweepQueue() }
 
   onAlbumKeyChanged: if (flipped || popupOpen) loadBack()
 
@@ -2426,14 +2642,6 @@ BarWidget {
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: if (!albumFetch.skip) root.takeAlbum(text) }
     onExited: function(code) { if (albumFetch.skip) { albumFetch.skip = false; return } if (code !== 0 && root.backState === "loading") root.backState = "error" }
   }
-  Process {
-    id: queueFetch
-    property bool skip: false
-    command: ["cliamp", "remote", "call", "--wait", "queue.list", "--params", "{\"offset\":0,\"limit\":1000}"]
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: if (!queueFetch.skip) root.takeQueue(text) }
-    onExited: skip = false
-  }
-
   // ---- search --------------------------------------------------------------
   //
   // Search through cliamp, on the source picked above the results (Tab
@@ -2676,7 +2884,6 @@ BarWidget {
     // of them). Artist and album lookups fill the box right after this.
     searchField.text = ""
     searchOpen = true
-    loadQueuePaths()
   }
   function closeSearch() {
     searchOpen = false
@@ -3871,16 +4078,37 @@ BarWidget {
     accent: root.themeAccent
   }
 
+  // Add a track to the queue without playing it (Shift+Enter on its row).
+  // It turns into a check for a moment once the track is in.
+  component QueueAdd: DropButton {
+    property var track: null
+    readonly property bool done: !!track && root.queuedPath !== "" && root.queuedPath === track.path
+    iconText: String.fromCodePoint(done ? 0xF012C : 0xF0412)
+    tooltipText: "Add to queue (Shift+Enter)"
+    iconSize: Style.font.body
+    horizontalPadding: Style.space(4)
+    verticalPadding: Style.space(1)
+    lit: done
+    opacity: done || hot ? 1 : 0.6
+    foreground: root.themeFg
+    accent: root.themeAccent
+    onClicked: root.addToQueue(track)
+  }
+
   // A track in the queue or a playlist: number (▶ when playing), title and
   // artist, and the length. In the queue, hovering (or the keyboard row)
-  // swaps the length for move up / move down / remove.
+  // swaps the length for move up / move down / remove; in a playlist, for
+  // add to queue.
   component SheetTrackRow: Item {
     id: str
     property var track: ({})
     property string number: ""
+    property string note: ""        // goes before the artist ("Up next")
     property bool current: false
     property bool cursor: false
     property bool queueTools: false
+    property bool canMove: true       // with queueTools: move up / down as well as remove
+    property bool queueAdd: false
     property real numWidth: Style.space(22)
     signal activated()
     signal removeRequested()
@@ -3926,7 +4154,7 @@ BarWidget {
       Label {
         width: parent.width
         visible: text !== ""
-        text: str.track.artist || root.stationNote(str.track)
+        text: [str.note, str.track.artist || root.stationNote(str.track)].filter(function(x) { return !!x }).join(" · ")
         font.pixelSize: Style.font.caption
         opacity: 0.55
       }
@@ -3943,9 +4171,16 @@ BarWidget {
       anchors.verticalCenter: parent.verticalCenter
       spacing: Style.space(2)
       readonly property bool tools: str.queueTools && (strHover.hovered || str.cursor)
+      readonly property bool adding: str.queueAdd && root.queueable(str.track) && (strHover.hovered || str.cursor || strAdd.done)
 
+      QueueAdd {
+        id: strAdd
+        visible: strTail.adding
+        anchors.verticalCenter: parent.verticalCenter
+        track: str.track
+      }
       Label {
-        visible: !strTail.tools
+        visible: !strTail.tools && !strTail.adding
         anchors.verticalCenter: parent.verticalCenter
         // An episode under way says what's left of it.
         text: str.epState === "started" ? root.episodeLeft(str.track)
@@ -3973,7 +4208,8 @@ BarWidget {
         }
       }
       Repeater {
-        model: strTail.tools ? [{ icon: "󰁝", by: -1, tip: "Move up" }, { icon: "󰁅", by: 1, tip: "Move down" }, { icon: "󰅖", by: 0, tip: "Remove" }] : []
+        model: !strTail.tools ? [] : !str.canMove ? [{ icon: "󰅖", by: 0, tip: "Remove" }]
+          : [{ icon: "󰁝", by: -1, tip: "Move up" }, { icon: "󰁅", by: 1, tip: "Move down" }, { icon: "󰅖", by: 0, tip: "Remove" }]
         Label {
           id: tool
           required property var modelData
@@ -4381,9 +4617,10 @@ BarWidget {
                     color: row.current ? root.themeAccent : root.themeFg
                     opacity: row.current ? 1 : 0.5
                   }
+                  HoverHandler { id: rowHover }
                   Label {
                     anchors.left: num.right
-                    anchors.right: dur.left
+                    anchors.right: rowAdd.visible ? rowAdd.left : dur.left
                     anchors.rightMargin: Style.space(6)
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.modelData.title
@@ -4398,7 +4635,7 @@ BarWidget {
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.modelData.duration_secs > 0 ? root.clock(row.modelData.duration_secs) : ""
                     font.pixelSize: Style.font.caption
-                    opacity: 0.5
+                    opacity: rowAdd.visible ? 0 : 0.5
                   }
 
                   MouseArea {
@@ -4408,6 +4645,15 @@ BarWidget {
                     cursorShape: Qt.PointingHandCursor
                     // Highlight and text switch at once, and the sleeve turns back.
                     onClicked: root.playBackRow(row.index)
+                  }
+                  // In place of the length while the row is hovered or picked.
+                  QueueAdd {
+                    id: rowAdd
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(2)
+                    anchors.verticalCenter: parent.verticalCenter
+                    track: row.modelData
+                    visible: root.queueable(row.modelData) && (rowHover.hovered || root.backCursor === row.index || done)
                   }
                 }
               }
@@ -5210,22 +5456,25 @@ BarWidget {
               visible: root.queueState === "ready"
               clip: true
               boundsBehavior: Flickable.StopAtBounds
-              model: root.queueTracks
+              model: root.queueRows
 
               delegate: SheetTrackRow {
                 id: qrow
                 required property var modelData
                 required property int index
                 width: queueList.width
-                track: modelData
-                number: String(index + 1)
+                track: modelData.track
+                // Added to the queue: these play before the list carries on.
+                number: modelData.waiting ? String.fromCodePoint(0xF0412) : String(modelData.at + 1)
+                note: !modelData.waiting ? "" : modelData.first ? "Up next" : "Queued"
                 numWidth: root.numColumn(root.queueTracks, "")
-                current: index === root.queueIndex
+                current: modelData.at === root.queueIndex
                 cursor: index === root.listCursor
                 queueTools: true
+                canMove: !modelData.waiting
                 onActivated: root.playQueueRow(qrow.index)
                 onRemoveRequested: root.removeQueueRow(qrow.index)
-                onMoveRequested: function(by) { root.moveQueueRow(qrow.index, qrow.index + by) }
+                onMoveRequested: function(by) { root.moveQueueRow(qrow.index, by) }
               }
             }
           }
@@ -5544,6 +5793,7 @@ BarWidget {
                     numWidth: root.showOpen ? Style.space(58) : root.numColumn(root.plShown, "")
                     current: modelData.path === root.currentPath
                     cursor: index === root.listCursor
+                    queueAdd: true
                     onActivated: root.activateListRow(ptrow.index)
                   }
                 }
@@ -5619,7 +5869,7 @@ BarWidget {
                 id: keysCol
                 required property var modelData
                 width: (keysRow.width - keysRow.spacing * (root.keyColumns.length - 1)) / root.keyColumns.length
-                spacing: Style.space(7)
+                spacing: Style.space(5)
 
                 Repeater {
                   model: keysCol.modelData
@@ -5786,7 +6036,7 @@ BarWidget {
               // Still typing or searching: these results are the last query's.
               if (root.searchState !== "ready" || searchDebounce.running) return
               if (root.searchSongs.length > 0) {
-                root.playAlbumTrack(root.searchSongs[0])
+                root.playNow(root.searchSongs[0])
                 root.finishSearch()
               } else if (root.searchAlbums.length > 0) {
                 root.openBrowse(root.searchAlbums[0])
@@ -6076,7 +6326,7 @@ BarWidget {
                   visible: res.isEntry
                   anchors.left: thumb.right
                   anchors.leftMargin: Style.space(8)
-                  anchors.right: resSub.visible ? resSub.left : resStar.visible ? resStar.left : resDur.left
+                  anchors.right: resSub.visible ? resSub.left : resStar.visible ? resStar.left : resAdd.visible ? resAdd.left : resDur.left
                   anchors.rightMargin: Style.space(6)
                   anchors.verticalCenter: parent.verticalCenter
                   spacing: Style.space(1)
@@ -6108,8 +6358,9 @@ BarWidget {
                   text: res.kind === "song" && res.it && res.it.duration_secs > 0 ? root.clock(res.it.duration_secs)
                     : res.kind === "album" || res.kind === "artist" ? "›" : ""
                   font.pixelSize: res.kind === "album" || res.kind === "artist" ? Style.font.body : Style.font.caption
-                  opacity: 0.5
+                  opacity: resAdd.visible ? 0 : 0.5
                 }
+                HoverHandler { id: resHover }
 
                 MouseArea {
                   id: resMouse
@@ -6119,7 +6370,7 @@ BarWidget {
                   cursorShape: Qt.PointingHandCursor
                   onClicked: {
                     if (res.kind === "song") {
-                      root.playAlbumTrack(res.it)
+                      root.playNow(res.it)
                       root.finishSearch()
                     }
                     else if (res.kind === "album") root.openBrowse(res.it)
@@ -6127,6 +6378,17 @@ BarWidget {
                   }
                 }
 
+                // A song: add it to the queue without playing it. In place of
+                // the length while the row is hovered or picked.
+                QueueAdd {
+                  id: resAdd
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(2)
+                  anchors.verticalCenter: parent.verticalCenter
+                  track: res.kind === "song" ? res.it : null
+                  visible: res.kind === "song" && root.queueable(res.it)
+                    && (resHover.hovered || (!root.browseAlbum && root.searchCursor === res.index) || done)
+                }
                 // A radio station: star it without playing it.
                 StarToggle {
                   id: resStar
@@ -6239,7 +6501,7 @@ BarWidget {
                     }
                     Label {
                       anchors.left: bnum.right
-                      anchors.right: bmark.visible ? bmark.left : bdur.left
+                      anchors.right: bmark.visible ? bmark.left : browAdd.visible ? browAdd.left : bdur.left
                       anchors.rightMargin: Style.space(6)
                       anchors.verticalCenter: parent.verticalCenter
                       text: brow.modelData.title
@@ -6257,8 +6519,9 @@ BarWidget {
                         : brow.modelData.duration_secs > 0 ? root.clock(brow.modelData.duration_secs) : ""
                       font.pixelSize: Style.font.caption
                       color: brow.epState === "started" ? root.themeAccent : root.themeFg
-                      opacity: brow.epState === "started" ? 0.9 : brow.epState === "played" ? 0.3 : 0.5
+                      opacity: browAdd.visible ? 0 : brow.epState === "started" ? 0.9 : brow.epState === "played" ? 0.3 : 0.5
                     }
+                    HoverHandler { id: browHover }
                     MouseArea {
                       id: browMouse
                       anchors.fill: parent
@@ -6266,9 +6529,19 @@ BarWidget {
                       cursorShape: Qt.PointingHandCursor
                       onClicked: {
                         if (!brow.current) root.playFromAlbum(root.browseAlbum ? root.browseAlbum.id : "", brow.modelData, brow.index,
-                          root.browseAlbum ? root.browseAlbum.provider : "spotify")
+                          root.browseAlbum ? root.browseAlbum.provider : "spotify", root.browseTracks)
                         root.finishSearch()
                       }
+                    }
+                    // In place of the length while the row is hovered or picked.
+                    QueueAdd {
+                      id: browAdd
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(2)
+                      anchors.verticalCenter: parent.verticalCenter
+                      track: brow.modelData
+                      visible: root.queueable(brow.modelData)
+                        && (browHover.hovered || (!!root.browseAlbum && root.searchCursor === brow.index) || done)
                     }
                     // Played (a check) or not: click to change it.
                     Label {
