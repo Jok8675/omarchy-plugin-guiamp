@@ -143,12 +143,24 @@ The player works with every source cliamp has set up. They sit at the top of
 search and of the library, each with its name. A few sources are a row; more
 than fit become a wheel, with the one you're on in the middle and the others
 running off to either side and round again. Click one, scroll over them, or
-press <kbd>Tab</kbd>, and the lists slide over to that source.
+press <kbd>Tab</kbd>, and the lists slide over to that source. The number row
+goes straight to one: <kbd>1</kbd> is the first source on the wheel,
+<kbd>2</kbd> the second, up to <kbd>9</kbd>, and its library opens. In search
+a digit is part of what you type, so there it is <kbd>Alt</kbd> with the
+number.
 
-**Hide the ones you don't use:** the button at the wheel's left (or
+**Hide the ones you don't use:** the button in the top left corner (or
 <kbd>Ctrl</kbd> <kbd>E</kbd>) shows every source as a button. Click one to
 take it off the wheel, out of search, the library and <kbd>Tab</kbd>; click it
 again to bring it back. One source always stays.
+
+**Put them in your order:** in the same view, drag a source onto another's
+place, or pick it with the arrows and move it with <kbd>Shift</kbd>
+<kbd>←</kbd> <kbd>→</kbd>. The order is the wheel's, <kbd>Tab</kbd>'s and the
+number keys', and the first source is where the library opens.
+
+**Nothing to play?** The dropdown opens on the library instead of an empty
+player.
 
 | Source | Search finds | The playlists sheet shows |
 |---|---|---|
@@ -223,7 +235,8 @@ Hold a key that opens something (the player's shortcut, <kbd>L</kbd> or
 | <kbd>A</kbd> / <kbd>B</kbd> | the artist's page / the album's or show's page |
 | <kbd>Q</kbd> / <kbd>Y</kbd> | the queue / the source's playlists, stations or shows |
 | <kbd>Tab</kbd> / <kbd>Shift</kbd> <kbd>Tab</kbd> | next / previous source |
-| <kbd>Ctrl</kbd> <kbd>E</kbd> | hide or show sources (in search and the library) |
+| <kbd>1</kbd> – <kbd>9</kbd> | that source on the wheel, and its library (<kbd>Alt</kbd> with it in search) |
+| <kbd>Ctrl</kbd> <kbd>E</kbd> | hide, show or reorder sources (in search and the library) |
 | <kbd>C</kbd> | colors: the album's, or your theme's |
 | <kbd>T</kbd> | the bar shows lyrics, or titles only |
 | <kbd>O</kbd> | open cliamp |
@@ -263,6 +276,10 @@ guiamp runs cliamp in a hidden session, so the music doesn't need a window:
   that one is used and left alone.
 - **Open cliamp** in the player (or <kbd>O</kbd>) shows that same cliamp in a
   terminal. Closing the terminal doesn't stop the music.
+- cliamp works out its visualizer only while its own screen shows the
+  player, and it starts on its browse page. When the bar's bars stand still
+  during a song, guiamp switches that hidden screen back to the player. It
+  leaves the screen alone while a terminal shows cliamp.
 - Quit cliamp with <kbd>q</kbd> and a fresh one is back two seconds later.
   To stop it until you next use the player, run `bin/cliamp-session stop`
   from the plugin's folder. It ends by itself when you log out.
@@ -338,8 +355,8 @@ bin/cliamp-session restart        # start cliamp afresh
 - The covers of your subscribed podcasts are loaded when the Shows tab shows
   them, from the address cliamp saved with each subscription (https only).
 - Recent searches, favorite stations cliamp can't keep itself, episodes
-  you've marked played and the sources you've hidden stay on your machine, in
-  `~/.local/state/jok.guiamp`.
+  you've marked played and the sources you've hidden or moved stay on your
+  machine, in `~/.local/state/jok.guiamp`.
 - With lyrics in the bar (the default), cliamp looks up lyrics for each song
   as it starts, whether the player is open or not.
 
@@ -351,6 +368,7 @@ bin/cliamp-session restart        # start cliamp afresh
 | Only the note, and the player says nothing is playing | Nothing is playing yet: open the player and search. If the lists stay empty, cliamp isn't running: check that `cliamp` and `tmux` are installed, then reopen the player |
 | No Spotify results or tracklist | cliamp isn't signed in to Spotify. Run `cliamp` and choose Spotify, or `cliamp spotify reset` to sign in again |
 | A source is missing from the picker | The picker lists the sources cliamp has set up. Add one with `cliamp setup`, then reopen the player |
+| The bars in the bar stand still while music plays | cliamp is on a browse page, where it skips the visualizer. guiamp puts it back on the player within a few seconds, but not while cliamp is open in a terminal: there, press <kbd>Esc</kbd> until the player shows |
 | The cover doesn't flip | Only albums and podcast episodes have a back; radio and channels don't |
 | A change to the plugin's files doesn't show up | `omarchy restart shell` |
 

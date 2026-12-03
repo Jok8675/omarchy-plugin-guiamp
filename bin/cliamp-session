@@ -2,9 +2,10 @@
 # cliamp's hidden tmux session: where it keeps playing with no window open.
 # guiamp starts it by itself; nothing is installed for it.
 #
-#   cliamp-session ensure    start it, unless cliamp is already running
-#   cliamp-session restart   start cliamp afresh (after a config change)
-#   cliamp-session stop      stop it until the next ensure
+#   cliamp-session ensure        start it, unless cliamp is already running
+#   cliamp-session restart       start cliamp afresh (after a config change)
+#   cliamp-session stop          stop it until the next ensure
+#   cliamp-session player-view   back to cliamp's player screen, for the visualizer
 #
 # The session runs as a transient systemd user service, so it is not tied to
 # the bar, comes back two seconds after cliamp is quit with q, and ends when
@@ -23,6 +24,29 @@ has_session() { tmux -L cliamp has-session -t cliamp 2>/dev/null; }
 # `cliamp remote call` and `cliamp status` commands are processes named
 # cliamp too.)
 running() { timeout 3 cliamp status >/dev/null 2>&1; }
+
+# cliamp works out its visualizer only while its screen shows the player. It
+# starts on the Spotify browse page (--provider spotify), and a terminal closed
+# while on a browse page leaves it there too: then the bar's bars stand still
+# whatever is playing. Esc goes back, but on the player Esc goes to the browse
+# page, so look before each key. Nothing is sent while a terminal shows the
+# session (it's yours then), or on Spotify's sign-in page (the widget's
+# Spotify setup is waiting for it).
+player_view() {
+  has_session || return 0
+  [[ -z $(tmux -L cliamp list-clients -t cliamp 2>/dev/null) ]] || return 0
+  # One at a time: every monitor's bar has its own copy of the widget.
+  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/guiamp-player-view.lock"
+  flock -n 9 || return 0
+  local pane _
+  for _ in 1 2 3; do
+    pane=$(tmux -L cliamp capture-pane -p -t cliamp 2>/dev/null) || return 0
+    [[ $pane == *"Back to provider"* || $pane == *"── Settings ──"* ]] && return 0
+    [[ $pane == *"Sign in to Spotify"* ]] && return 0
+    tmux -L cliamp send-keys -t cliamp Escape || return 0
+    sleep 0.4
+  done
+}
 
 start() {
   local tmux cliamp
@@ -59,8 +83,11 @@ case "${1:-}" in
   stop)
     if loaded; then systemctl --user stop "$unit"; fi
     ;;
+  player-view)
+    player_view
+    ;;
   *)
-    sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

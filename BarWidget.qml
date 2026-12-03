@@ -17,6 +17,7 @@ import qs.Commons as Commons
 //   ? in the dropdown   keys cheatsheet
 //   Q / Y in the dropdown   queue / playlists (or stations, shows, channels)
 //   Tab in search and the playlists sheet   next cliamp source
+//   1-9 in the dropdown   that source on the wheel (Alt+1-9 in search)
 //
 // Spotify, radio, podcasts, cliamp's channels and local playlists all play
 // here: whatever sources cliamp has set up (see "sources" below).
@@ -35,7 +36,19 @@ BarWidget {
     return null
   }
 
-  readonly property string title: player ? showText(player.trackTitle || "") : ""
+  // cliamp's MPRIS keeps the last track's title, cover and the rest once it
+  // has nothing loaded (stopped, the queue cleared). `cliamp status` tells
+  // that apart from a stop with a track still there, so the track's details
+  // are read through trackPlayer: the player while it has a track, null
+  // when it has none.
+  readonly property bool stopped: !player || player.playbackState === MprisPlaybackState.Stopped
+  property bool statusRead: false
+  readonly property bool unloaded: stopped && statusRead && !nowTrack.path && !(trackIndex >= 0) && !(trackTotal > 0)
+  readonly property var trackPlayer: unloaded ? null : player
+  onStoppedChanged: refreshStatus()
+  onPlayerChanged: refreshSoon.restart()
+
+  readonly property string title: trackPlayer ? showText(trackPlayer.trackTitle || "") : ""
   // cliamp's MPRIS metadata keeps any field a new track doesn't set: a radio
   // stream inherits the last song's album, cover and length. So past the
   // title, the track comes from `cliamp status` once that describes the same
@@ -44,9 +57,9 @@ BarWidget {
   readonly property bool nowFresh: currentPath !== "" && nowTrack.path === currentPath
   readonly property bool mprisTrusted: currentPath === "" || /^spotify:/.test(currentPath)
   readonly property string artist: nowFresh ? String(nowTrack.artist || "")
-    : mprisTrusted && player ? cleanText(player.trackArtist || "") : ""
+    : mprisTrusted && trackPlayer ? cleanText(trackPlayer.trackArtist || "") : ""
   readonly property string album: {
-    var a = nowFresh ? String(nowTrack.album || "") : mprisTrusted && player ? cleanText(player.trackAlbum || "") : ""
+    var a = nowFresh ? String(nowTrack.album || "") : mprisTrusted && trackPlayer ? cleanText(trackPlayer.trackAlbum || "") : ""
     return a === "-" ? "" : a   // cliamp radio's placeholder for no album
   }
   // A live stream (internet radio): no length, no seeking.
@@ -97,7 +110,7 @@ BarWidget {
     return o
   }
   readonly property string artUrl: nowFresh ? (typeof nowTrack.album_art_url === "string" ? nowTrack.album_art_url : "")
-    : mprisTrusted && player ? (player.trackArtUrl || "") : ""
+    : mprisTrusted && trackPlayer ? (trackPlayer.trackArtUrl || "") : ""
   readonly property bool hasTrack: title !== ""
   readonly property bool isPlaying: !!player && !!player.isPlaying
   // The track's name is in the bar only while cliamp plays. Paused or
@@ -187,8 +200,22 @@ BarWidget {
   // (bound to SUPER + CTRL + ALT + M). Again while searching closes it.
   function openToSearch() {
     if (popupOpen && searchOpen) { close(); return }
+    openingToSearch = true
     popupOpen = true
+    openingToSearch = false
     Qt.callLater(openSearch)
+  }
+  property bool openingToSearch: false
+
+  // With nothing to play, the dropdown opens on the library instead of an
+  // empty player. Decided as it opens from what is known, and once more when
+  // cliamp's status (read as it opens) is in, if the player is still all
+  // that shows.
+  property bool openCheckDue: false
+  function browseIfIdle() {
+    if (!popupOpen || hasTrack || listsOpen || searchOpen || flipped || lyricsOpen || keysOpen) return
+    listsTab = "playlists"
+    listsOpen = true
   }
 
   ShellIpc {
@@ -220,6 +247,7 @@ BarWidget {
     var s
     try { s = root.cleanJson(JSON.parse(String(raw || ""))) } catch (e) { return }
     if (!s || s.ok !== true) return
+    statusRead = true
     position = Number(s.position) || 0
     positionAt = Date.now()
     duration = Number(s.duration) || 0
@@ -236,6 +264,10 @@ BarWidget {
     if (currentPath !== "" && nowTrack.path !== currentPath && staleTries < 8) {
       staleTries++
       refreshSoon.restart()
+    }
+    if (openCheckDue) {
+      openCheckDue = false
+      browseIfIdle()
     }
   }
 
@@ -436,10 +468,63 @@ BarWidget {
       } catch (e) {}
     }
   }
-  // Choosing which sources show: the carousel gives way to every source as
-  // a button to click (or arrows and Space), in search and the library.
+  // The order the sources go in, on the wheel and for the number keys:
+  // keys, kept in <stateDir>/source-order.json. Sources not in it (none
+  // moved yet, or one cliamp got since) follow in cliamp's order.
+  property var sourceOrder: []
+  function orderSources(list) {
+    var order = sourceOrder
+    if (order.length === 0) return list
+    var rank = function(s) { var at = order.indexOf(s.key); return at >= 0 ? at : order.length }
+    return list.map(function(s, i) { return { s: s, r: rank(s), i: i } })
+      .sort(function(a, b) { return a.r - b.r || a.i - b.i })
+      .map(function(e) { return e.s })
+  }
+  // Source `from` to place `to`; the ones between shift over by one.
+  function moveSource(from, to) {
+    if (from === to || from < 0 || to < 0 || from >= sources.length || to >= sources.length) return
+    var list = sources.slice()
+    list.splice(to, 0, list.splice(from, 1)[0])
+    sourceOrder = list.map(function(s) { return s.key })
+    sources = list
+    sourceEditCursor = to
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/source-order.json"',
+      "sh", stateDir, JSON.stringify(sourceOrder)])
+  }
+  FileView {
+    path: root.stateDir + "/source-order.json"
+    printErrors: false
+    // As with the hidden ones: every monitor's widget follows the file.
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var list = JSON.parse(text())
+        if (!Array.isArray(list)) return
+        var out = []
+        for (var i = 0; i < list.length && out.length < 40; i++)
+          if (typeof list[i] === "string" && /^[a-z0-9_-]{1,32}$/.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
+        if (JSON.stringify(out) === JSON.stringify(root.sourceOrder)) return
+        root.sourceOrder = out
+        if (root.sourcesLoaded) root.sources = root.orderSources(root.sources)
+      } catch (e) {}
+    }
+  }
+  // Editing the sources: the carousel gives way to every source as a
+  // button, in search and the library. Click one (or arrows and Space) to
+  // hide or show it; drag it onto another's place (or Shift + arrows) to
+  // move it.
   property bool sourcesEditing: false
   property int sourceEditCursor: -1
+  // A source being dragged: where it is from, and the place it is over.
+  property int sourceDragFrom: -1
+  property int sourceDragTo: -1
+  function dropSource() {
+    var from = sourceDragFrom, to = sourceDragTo
+    sourceDragFrom = -1
+    sourceDragTo = -1
+    if (sourcesEditing && to >= 0) moveSource(from, to)
+  }
   function editSources() {
     sourceEditCursor = -1
     sourcesEditing = true
@@ -451,6 +536,7 @@ BarWidget {
   }
   readonly property bool pickerOpen: popupOpen && (searchOpen || (listsOpen && listsTab === "playlists"))
   onPickerOpenChanged: if (!pickerOpen) sourcesEditing = false
+  onSourcesEditingChanged: if (!sourcesEditing) { sourceDragFrom = -1; sourceDragTo = -1 }
   // The picked source, or the first searchable one when it can't be searched.
   readonly property string searchSource: {
     for (var i = 0; i < searchSources.length; i++) if (searchSources[i].key === pickedSource) return pickedSource
@@ -486,6 +572,26 @@ BarWidget {
     var at = 0
     for (var i = 0; i < list.length; i++) if (list[i].key === current) at = i
     pickedSource = list[(at + dir + list.length) % list.length].key
+  }
+
+  // 1-9: a source's place on the wheel is its number (0 past the ninth).
+  function sourceNumber(key) {
+    var list = shownSources
+    for (var i = 0; i < list.length && i < 9; i++) if (list[i].key === key) return i + 1
+    return 0
+  }
+  // The source with number n: its library, or in search what to search.
+  function pickSourceNumber(n) {
+    var list = shownSources
+    if (n < 1 || n > list.length) return
+    var s = list[n - 1]
+    if (searchOpen && !listsOpen) {
+      if (s.searchable) pickedSource = s.key
+      return
+    }
+    pickedSource = s.key
+    listsTab = "playlists"
+    listsOpen = true
   }
 
   function loadSources() { if (!sourcesProc.running) sourcesProc.running = true }
@@ -632,7 +738,7 @@ BarWidget {
     // picking it offers to set it up (see setupNeed).
     if (first.length === 0 && rest.length > 0)
       rest.push({ key: "spotify", name: "Spotify", searchable: true, catalog: false, albums: false, setup: true })
-    if (first.length + rest.length > 0) sources = first.concat(rest)
+    if (first.length + rest.length > 0) sources = orderSources(first.concat(rest))
     // The picker starts on what's playing, and doesn't start on a source
     // cliamp doesn't have.
     var firstLoad = !sourcesLoaded
@@ -640,7 +746,7 @@ BarWidget {
     var playing = playingSource !== "" && findSource(playingSource) && !isHidden(playingSource) ? playingSource : ""
     var cur = findSource(pickedSource)
     if (firstLoad && playing !== "" && !listsOpen && !searchOpen) pickedSource = playing
-    else if (!cur || (firstLoad && (cur.setup || isHidden(pickedSource)))) pickedSource = firstShown()
+    else if (!cur || (firstLoad && (playing === "" || cur.setup || isHidden(pickedSource)))) pickedSource = firstShown()
     // Stars and Subscribe buttons need these before they are first shown.
     loadSubs()
     loadFavs()
@@ -2091,7 +2197,8 @@ BarWidget {
         { pair: [{ k: ["Q"], d: "Queue" }, { k: ["Y"], d: "Playlists" }] },
         { pair: [{ k: ["F"], d: "Flip cover" }, { k: ["T"], d: "Bar lyrics" }] },
         { pair: [{ k: ["L"], d: "Lyrics · peek" }, { k: ["C"], d: "Colors" }] },
-        { k: ["Tab"], d: "Source · Shift: back, Ctrl E: hide" }
+        { k: ["Tab"], d: "Source · Shift: back, Ctrl E: edit" },
+        { k: ["1–9"], d: "Source by number · in search: Alt" }
       ] },
       { title: "Lists, search & tracklist", keys: [
         { pair: [{ k: ["↑", "↓", "←", "→"], d: "Pick" }, { k: ["Enter"], d: "Open" }] },
@@ -2260,8 +2367,13 @@ BarWidget {
       else if (isHidden(pickedSource)) pickedSource = firstShown()
       wantLyrics()
       loadBack()   // album tracklist: the footer's "Track n of m", and a ready back cover
+      if (!openingToSearch) {
+        openCheckDue = true
+        browseIfIdle()
+      }
     }
     else {
+      openCheckDue = false
       flipped = false
       lyricsOpen = false
       keysOpen = false
@@ -2372,7 +2484,7 @@ BarWidget {
     || (playingSource === "" && album !== "" && hasSpotify)
   readonly property string albumKey: album + "\u0001" + artist
   readonly property string currentPath: {
-    var md = player ? player.metadata : null
+    var md = trackPlayer ? trackPlayer.metadata : null
     return md && md["xesam:url"] ? String(md["xesam:url"]) : ""
   }
 
@@ -2390,6 +2502,8 @@ BarWidget {
   //              F flip, / or Ctrl+F search, A artist, B album, L lyrics, O open
   //              cliamp, Esc back/close.
   // Sources:     Tab / Shift+Tab next / previous, in search and the playlists sheet.
+  //              1-9 the source in that place on the wheel, and its library;
+  //              in search digits are typed, so there it is Alt+1-9.
   // Back cover:  Up/Down pick a track, Enter play it, F or Esc flip back.
   // Search:      Down from the box into the results, Up/Down move, Enter
   //              play/open, typing returns to the box, Esc steps back.
@@ -2525,18 +2639,21 @@ BarWidget {
     var k = e.key
     var shift = (e.modifiers & Qt.ShiftModifier) !== 0
     var ctrl = (e.modifiers & Qt.ControlModifier) !== 0
+    var alt = (e.modifiers & Qt.AltModifier) !== 0
     e.accepted = true
 
     // The peek key pressed again just after its release: that was key repeat,
     // and the key is still held.
     if (peekReleaseCheck.running && isPeekKey(e)) { peekReleaseCheck.stop(); return }
 
-    // Choosing which sources show: arrows or Tab move over them, Space or
-    // Enter hides or shows the one picked, Esc is done.
+    // Editing the sources: arrows or Tab move over them, Space or Enter
+    // hides or shows the one picked, Shift + arrows move it, Esc is done.
     if (sourcesEditing) {
       var count = sources.length
+      var arrow = k === Qt.Key_Right || k === Qt.Key_Down ? 1 : k === Qt.Key_Left || k === Qt.Key_Up ? -1 : 0
       if (k === Qt.Key_Escape || (ctrl && k === Qt.Key_E)) { if (!e.isAutoRepeat) doneEditingSources() }
       else if (count === 0) return
+      else if (shift && arrow !== 0) { if (sourceEditCursor >= 0) moveSource(sourceEditCursor, sourceEditCursor + arrow) }
       else if (k === Qt.Key_Right || k === Qt.Key_Down || (k === Qt.Key_Tab && !shift)) sourceEditCursor = (sourceEditCursor + 1) % count
       else if (k === Qt.Key_Left || k === Qt.Key_Up || k === Qt.Key_Backtab || k === Qt.Key_Tab)
         sourceEditCursor = (Math.max(sourceEditCursor, 0) - 1 + count) % count
@@ -2580,6 +2697,13 @@ BarWidget {
     if (!searchOpen && (k === Qt.Key_Question || e.text === "?")) {
       if (e.isAutoRepeat) return
       pressSheetKey("keys")
+      return
+    }
+
+    // 1-9: the source in that place on the wheel. In search a digit is
+    // part of the query, so there it takes Alt (which works everywhere).
+    if (k >= Qt.Key_1 && k <= Qt.Key_9 && !ctrl && !shift && (alt || listsOpen || !searchOpen)) {
+      if (!e.isAutoRepeat) pickSourceNumber(k - Qt.Key_0)
       return
     }
 
@@ -3538,8 +3662,10 @@ BarWidget {
     var f
     try { f = JSON.parse(String(line)) } catch (e) { return }
     if (!f || !Array.isArray(f.bands)) return
+    var next = f.bands.slice(0, 32)
+    if (String(next) !== String(bands)) bandsMovedAt = Date.now()
     if (settling) return
-    bands = f.bands.slice(0, 32)
+    bands = next
     if (rampMode && visWanted) {
       // First frame after play: fade in and rise into it.
       settling = true
@@ -3561,6 +3687,7 @@ BarWidget {
   onVisWantedChanged: {
     visProc.running = visWanted
     if (visWanted) {
+      bandsMovedAt = Date.now()
       // Stay at rest until the first frame arrives (see parseFrame).
       barAnimMs = 240
     } else {
@@ -3600,6 +3727,21 @@ BarWidget {
     repeat: true
     running: root.visWanted
     onTriggered: if (!visProc.running) visProc.running = true
+  }
+
+  // cliamp works out the bands only while its own screen shows the player:
+  // on a browse page (where it starts) they stand still whatever plays. When
+  // they have for a few seconds, put that screen back on the player.
+  property real bandsMovedAt: 0
+  Timer {
+    interval: 5000
+    repeat: true
+    running: root.visWanted && root.background
+    onTriggered: if (Date.now() - root.bandsMovedAt > 4000 && !viewFix.running) viewFix.running = true
+  }
+  Process {
+    id: viewFix
+    command: [root.sessionScript, "player-view"]
   }
 
   // ---- bar label ---------------------------------------------------------
@@ -4560,8 +4702,10 @@ BarWidget {
           readonly property bool isCurrent: source.key === wheel.current
           // How far from the middle of the view: sources fade toward its ends.
           readonly property real away: Math.abs(wheel.offset + x + width / 2 - wheel.width / 2) / Math.max(1, wheel.width / 2)
+          readonly property int number: root.sourceNumber(source.key)
           iconText: root.sourceIcon(source.key)
           text: source.name
+          tooltipText: number > 0 ? source.name + " (" + (root.searchOpen && !root.listsOpen ? "Alt+" : "") + number + ")" : ""
           fontSize: Style.font.caption
           iconSize: Style.font.body
           horizontalPadding: wheel.pad
@@ -4585,14 +4729,16 @@ BarWidget {
     }
   }
 
-  // The top of search and of the library: the source wheel, with the button
-  // that edits which sources are on it and the one that closes the page.
-  // While editing, every source is a button under it: lit ones show, dim
-  // ones are hidden.
+  // The top of search and of the library. In the corners, the button that
+  // edits the sources and the one that closes the page, with the page's
+  // name between them; under them the source wheel, the whole width its
+  // own. While editing, every source is a button there instead: lit ones
+  // show, dim ones are hidden.
   component SourceBar: Column {
     id: sbar
     property var model: []
     property string current: ""
+    property string title: ""
     property string closeTip: "Close"
     signal picked(string key)
     signal closed()
@@ -4600,7 +4746,7 @@ BarWidget {
 
     Item {
       width: parent.width
-      height: Math.max(sbarClose.implicitHeight, sbarWheel.implicitHeight)
+      height: Math.max(sbarClose.implicitHeight, sbarEdit.implicitHeight)
 
       DropButton {
         id: sbarEdit
@@ -4609,29 +4755,22 @@ BarWidget {
         iconText: String.fromCodePoint(root.sourcesEditing ? 0xF012C : 0xF062E)
         iconSize: Style.font.body
         horizontalPadding: Style.space(6)
-        tooltipText: root.sourcesEditing ? "Done (Esc)" : "Hide or show sources (Ctrl+E)"
+        tooltipText: root.sourcesEditing ? "Done (Esc)" : "Hide, show or reorder sources (Ctrl+E)"
         lit: root.sourcesEditing
         opacity: root.sourcesEditing ? 1 : 0.6
         foreground: root.themeFg
         accent: root.themeAccent
         onClicked: root.sourcesEditing ? root.doneEditingSources() : root.editSources()
       }
-      SourceWheel {
-        id: sbarWheel
+      Label {
         anchors.left: sbarEdit.right
         anchors.right: sbarClose.left
         anchors.verticalCenter: parent.verticalCenter
-        visible: !root.sourcesEditing
-        model: sbar.model
-        current: sbar.current
-        onPicked: function(key) { sbar.picked(key) }
-      }
-      Label {
-        anchors.centerIn: sbarWheel
-        visible: root.sourcesEditing
-        text: "Sources"
+        horizontalAlignment: Text.AlignHCenter
+        text: root.sourcesEditing ? "Sources" : sbar.title
         font.pixelSize: Style.font.body
         font.bold: true
+        color: root.themed ? root.themeAccent2 : root.themeFg
       }
       DropButton {
         id: sbarClose
@@ -4646,32 +4785,88 @@ BarWidget {
       }
     }
 
+    SourceWheel {
+      width: parent.width
+      visible: !root.sourcesEditing
+      model: sbar.model
+      current: sbar.current
+      onPicked: function(key) { sbar.picked(key) }
+    }
+
     Flow {
+      id: sbarFlow
       width: parent.width
       visible: root.sourcesEditing
       spacing: Style.space(4)
+      // The place in the order under a point of the window. By where the
+      // buttons are laid out, not where a dragged one has been carried to
+      // (childAt would find that one under the pointer every time).
+      function placeAt(scenePos) {
+        var p = sbarFlow.mapFromItem(null, scenePos.x, scenePos.y)
+        for (var i = 0; i < sbarFlow.children.length; i++) {
+          var c = sbarFlow.children[i]
+          if (c.isSourceChip === true && p.x >= c.x && p.x < c.x + c.width && p.y >= c.y && p.y < c.y + c.height) return c.index
+        }
+        return -1
+      }
 
       Repeater {
         model: root.sourcesEditing ? root.sources : []
 
         DropButton {
+          id: chip
           required property var modelData
           required property int index
+          readonly property bool isSourceChip: true
           readonly property bool off: root.isHidden(modelData.key)
+          readonly property bool dragged: chipDrag.active
           iconText: root.sourceIcon(modelData.key)
           text: modelData.name
-          tooltipText: off ? "Hidden: click to show" : "Click to hide"
+          tooltipText: root.sourceDragFrom >= 0 ? "" : off ? "Hidden: click to show" : "Click to hide"
           fontSize: Style.font.caption
           iconSize: Style.font.body
           horizontalPadding: Style.space(7)
           verticalPadding: Style.space(2)
           bordered: true
           lit: !off
-          hasCursor: root.sourceEditCursor === index
-          opacity: off ? 0.45 : 1
+          // The keyboard's cursor, or the place a dragged source would take.
+          hasCursor: root.sourceDragFrom >= 0 ? (root.sourceDragTo === index && !dragged) : root.sourceEditCursor === index
+          opacity: off && !dragged ? 0.45 : 1
+          z: dragged ? 1 : 0
+          // Carried over the others it is solid, so their names don't show
+          // through it.
+          Rectangle {
+            anchors.fill: parent
+            z: -1
+            visible: chip.dragged
+            radius: chip.radius
+            color: root.themeTop
+          }
           foreground: root.themeFg
           accent: root.themeAccent
           onClicked: { root.sourceEditCursor = index; root.toggleHidden(modelData.key) }
+
+          // Dragged, it follows the pointer; let go over another source, it
+          // takes that one's place. The order only changes on the drop.
+          transform: Translate {
+            x: chip.dragged ? chipDrag.activeTranslation.x : 0
+            y: chip.dragged ? chipDrag.activeTranslation.y : 0
+          }
+          DragHandler {
+            id: chipDrag
+            target: null
+            onActiveChanged: {
+              if (active) {
+                root.sourceDragFrom = chip.index
+                root.sourceDragTo = chip.index
+              } else Qt.callLater(root.dropSource)   // it rebuilds the buttons, this one included
+            }
+            onActiveTranslationChanged: {
+              if (!active) return
+              var at = sbarFlow.placeAt(centroid.scenePosition)
+              if (at >= 0) root.sourceDragTo = at
+            }
+          }
         }
       }
     }
@@ -4683,7 +4878,7 @@ BarWidget {
       elide: Text.ElideNone
       font.pixelSize: Style.font.caption
       opacity: 0.6
-      text: "Click a source to hide it or bring it back. Hidden ones stay out of search, the library and Tab."
+      text: "Click a source to hide it or bring it back. Drag it, or Shift + arrows, to move it."
     }
   }
 
@@ -6147,6 +6342,7 @@ BarWidget {
           anchors.top: parent.top
           visible: root.listsTab === "playlists"
           height: visible ? implicitHeight : 0
+          title: "Library"
           model: root.shownSources
           current: root.pickedSource
           onPicked: function(key) { root.pickedSource = key }
@@ -6968,6 +7164,7 @@ BarWidget {
           // What to search: the wheel (or Tab) goes through the sources.
           SourceBar {
             width: parent.width
+            title: "Search"
             model: root.searchSources
             current: root.searchSource
             closeTip: "Close search"
@@ -7040,6 +7237,11 @@ BarWidget {
                 event.accepted = true
               } else if (event.key === Qt.Key_E && (event.modifiers & Qt.ControlModifier)) {
                 if (!event.isAutoRepeat) root.editSources()
+                event.accepted = true
+              } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && (event.modifiers & Qt.AltModifier)
+                         && !(event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                // Alt+1-9: search that source; a plain digit is typed.
+                if (!event.isAutoRepeat) root.pickSourceNumber(event.key - Qt.Key_0)
                 event.accepted = true
               } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier) && root.openShowFeed !== "") {
                 // Ctrl+S on a podcast's page: subscribe or unsubscribe.
