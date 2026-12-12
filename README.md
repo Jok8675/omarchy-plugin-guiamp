@@ -280,6 +280,13 @@ guiamp runs cliamp in a hidden session, so the music doesn't need a window:
   player, and it starts on its browse page. When the bar's bars stand still
   during a song, guiamp switches that hidden screen back to the player. It
   leaves the screen alone while a terminal shows cliamp.
+- While cliamp isn't playing, guiamp quits it when the player is closed:
+  a minute after it's left with nothing loaded, ten minutes after a pause.
+  Even stopped, cliamp keeps its audio output open and plays silence, which
+  keeps the speakers awake and costs battery. The queue is saved first, and
+  when you next open the player cliamp starts again with it, paused where it
+  was. Until then the media keys have no player to talk to. A terminal
+  showing cliamp keeps it running.
 - Quit cliamp with <kbd>q</kbd> and a fresh one is back two seconds later.
   To stop it until you next use the player, run `bin/cliamp-session stop`
   from the plugin's folder. It ends by itself when you log out.

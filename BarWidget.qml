@@ -303,6 +303,32 @@ BarWidget {
   }
   // A moment after loading, once the settings and cliamp's player are in.
   Timer { id: ensureSoon; interval: 3000; running: true; onTriggered: root.ensureCliamp() }
+  // A cliamp that isn't playing still holds its audio output open, playing
+  // silence, and that keeps the speakers and the audio chip awake (about
+  // 0.7 W on battery). So with the dropdown closed the session is quit a
+  // minute after cliamp is left with nothing loaded, and ten minutes after a
+  // pause, the queue saved first (cliamp-session idle-stop checks again, and
+  // puts the queue back when the session next starts). Opening the dropdown
+  // starts it again (ensureCliamp).
+  readonly property bool idleQuitDue: background && !!player && !isPlaying && !popupOpen
+  Timer {
+    id: idleQuit
+    interval: root.unloaded ? 60000 : 600000
+    running: root.idleQuitDue
+    onTriggered: root.quitIdle()
+  }
+  function quitIdle() {
+    if (!idleQuitDue) return
+    if (unloaded) {
+      Quickshell.execDetached([sessionScript, "idle-stop"])
+      return
+    }
+    withQueue(function(q) {
+      if (!q || !q.tracks.length || !root.idleQuitDue) return
+      var params = { provider: "local", playlist: "guiamp-resume", tracks: q.tracks }
+      Quickshell.execDetached([root.sessionScript, "idle-stop", JSON.stringify(params), String(Math.max(0, q.index))])
+    })
+  }
 
   function openCliamp() {
     close()
