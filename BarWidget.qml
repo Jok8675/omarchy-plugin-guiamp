@@ -126,6 +126,9 @@ BarWidget {
   // ---- pause on lock -----------------------------------------------------
   // Music never plays behind the lock screen. Whatever plugin draws the lock,
   // the shell answers `lock isLocked`; it is only asked while cliamp plays.
+  // Except while $XDG_RUNTIME_DIR/lid-finish exists: something (a "finish
+  // with the lid closed" switch) asked for what's playing to play to its end,
+  // and closing the lid locks the screen.
 
   Timer {
     interval: 1500
@@ -137,7 +140,7 @@ BarWidget {
 
   Process {
     id: lockCheck
-    command: ["omarchy-shell", "lock", "isLocked"]
+    command: ["sh", "-c", '[ -e "${XDG_RUNTIME_DIR:-/tmp}/lid-finish" ] && echo false || exec omarchy-shell lock isLocked']
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -3851,9 +3854,9 @@ BarWidget {
   // A song's synced lyrics are running: the label holds its width meanwhile.
   readonly property bool barLyricsLive: barLyrics && !vertical && isPlaying && lyrics.length > 0 && (!isLive || liveSongStart >= 0)
   readonly property bool barTextIsLyric: barLyrics && isPlaying && barLineIdx >= 0 && barLineIdx < lyrics.length
-  // What the bar names: the track, or for a podcast its show (episode titles
-  // run long; the episode is in the tooltip and the player).
-  readonly property string barTitle: playingSource === "podcast" && album !== "" ? album : title
+  // What the bar names: the track — for a podcast the episode title, which
+  // scrolls when it runs long (the show is in the tooltip and the player).
+  readonly property string barTitle: title
   readonly property string barText: barTextIsLyric ? lyrics[barLineIdx].text : barTitle
   // Changes with every line, even one that repeats the last.
   readonly property string barKey: barTextIsLyric ? "l" + barLineIdx : "t" + barTitle
@@ -4347,17 +4350,16 @@ BarWidget {
   // Backgrounds stay dark and only lightly tinted; warm hues least of all,
   // so they read as near-black rather than brown.
   readonly property color darkTop: mono ? Qt.hsla(0, 0, clamp01(mono.dark * 0.6 + 0.10, 0.08, 0.22), 1)
-    : themed ? Qt.hsla(palette.h1, bgSat(palette.h1, palette.s1, 0.35), 0.16, 1) : plainBg(0.14)
+    : themed ? Qt.hsla(palette.h1, bgSat(palette.h1, palette.s1, 0.35), 0.16, 1) : plainBg
   readonly property color darkMid: mono ? Qt.hsla(0, 0, clamp01(mono.dark * 0.5 + 0.06, 0.06, 0.16), 1)
-    : themed ? Qt.hsla(palette.h1, bgSat(palette.h1, palette.s1, 0.25), 0.11, 1) : plainBg(0.10)
+    : themed ? Qt.hsla(palette.h1, bgSat(palette.h1, palette.s1, 0.25), 0.11, 1) : plainBg
   readonly property color darkBottom: mono ? Qt.hsla(0, 0, clamp01(mono.dark * 0.4 + 0.04, 0.04, 0.12), 1)
-    : themed ? Qt.hsla(palette.h2, bgSat(palette.h2, palette.s2, 0.32), 0.09, 1) : plainBg(0.08)
-  // With no art: the theme's popup color, exactly its hue and saturation,
-  // only taken down to about the darkness of the album backgrounds (a theme
-  // already that dark shows as it is).
-  function plainBg(l) {
+    : themed ? Qt.hsla(palette.h2, bgSat(palette.h2, palette.s2, 0.32), 0.09, 1) : plainBg
+  // With no art (or colors by theme): the theme's popup color as it is, flat,
+  // so the dropdown matches the shell's other bar dropdowns.
+  readonly property color plainBg: {
     var c = Commons.Color.popups.background
-    return Qt.hsla(Math.max(0, c.hslHue), c.hslSaturation, Math.min(c.hslLightness, l), 1)
+    return Qt.rgba(c.r, c.g, c.b, 1)
   }
   // With no cover, on the dark set: the theme's own popup text and accent.
   // Only ones too dark to read there are replaced (a light popup text on a
@@ -4441,6 +4443,112 @@ BarWidget {
     Behavior on color { ColorAnimation { duration: Style.duration(250) } }
     font.family: root.bar ? root.bar.fontFamily : Style.font.family
     elide: Text.ElideRight
+  }
+
+  // A single-line label that elides normally and smoothly scrolls in a loop
+  // when selected and wider than its box.
+  component ScrollLabel: Item {
+    id: sl
+    property string text: ""
+    property color color: root.themeFg
+    property alias font: idle.font
+    property bool active: false
+    readonly property real gap: Style.space(36)
+    readonly property real span: lead.implicitWidth + gap
+    readonly property bool needsScroll: sl.width > 0 && lead.implicitWidth > sl.width + 0.5
+    readonly property bool wantsScroll: active && needsScroll && visible && root.popupOpen && !Style.reduceMotion
+    property bool scrolling: false
+    property real offset: 0
+
+    implicitWidth: lead.implicitWidth
+    implicitHeight: idle.implicitHeight
+    clip: true
+
+    onWantsScrollChanged: {
+      if (wantsScroll) dwell.restart()
+      else stopScroll()
+    }
+    onSpanChanged: {
+      if (scrolling && wantsScroll) {
+        marquee.stop()
+        offset = 0
+        marquee.restart()
+      }
+    }
+    onTextChanged: {
+      if (scrolling || dwell.running) {
+        stopScroll()
+        if (wantsScroll) dwell.restart()
+      }
+    }
+    Component.onCompleted: if (wantsScroll) dwell.restart()
+    Component.onDestruction: stopScroll()
+
+    function stopScroll() {
+      dwell.stop()
+      marquee.stop()
+      scrolling = false
+      offset = 0
+    }
+
+    Timer {
+      id: dwell
+      interval: 400
+      onTriggered: {
+        if (sl.wantsScroll) {
+          sl.offset = 0
+          sl.scrolling = true
+          marquee.restart()
+        }
+      }
+    }
+
+    SequentialAnimation {
+      id: marquee
+      loops: Animation.Infinite
+      NumberAnimation {
+        target: sl
+        property: "offset"
+        from: 0
+        to: sl.span
+        duration: Math.max(1500, Math.round(sl.span * 22))
+        easing.type: Easing.Linear
+      }
+      ScriptAction { script: sl.offset = 0 }
+      PauseAnimation { duration: 900 }
+    }
+
+    Label {
+      id: idle
+      width: sl.width
+      anchors.verticalCenter: parent.verticalCenter
+      visible: !sl.scrolling
+      text: sl.text
+      color: sl.color
+    }
+
+    Row {
+      id: strip
+      LayoutMirroring.enabled: false
+      anchors.verticalCenter: parent.verticalCenter
+      visible: sl.scrolling
+      x: -sl.offset
+      spacing: sl.gap
+
+      Label {
+        id: lead
+        elide: Text.ElideNone
+        text: sl.text
+        font: idle.font
+        color: sl.color
+      }
+      Label {
+        elide: Text.ElideNone
+        text: sl.text
+        font: idle.font
+        color: sl.color
+      }
+    }
   }
 
   component LyricText: Label {
@@ -5041,9 +5149,10 @@ BarWidget {
       anchors.rightMargin: Style.space(6)
       anchors.verticalCenter: parent.verticalCenter
       opacity: str.epState === "played" && !str.current ? 0.45 : 1
-      Label {
+      ScrollLabel {
         width: parent.width
         text: str.track.title || ""
+        active: str.cursor || strHover.hovered
         font.pixelSize: Style.font.bodySmall
         font.bold: str.current
         color: str.current ? root.themeAccent : root.themeFg
@@ -5167,13 +5276,18 @@ BarWidget {
       Keys.onReleased: function(event) { root.handleKeyRelease(event) }
     }
 
-    // Album-tinted background (a darkened theme color with no art), drawn
-    // under the content and out to the card's border.
+    // Album-tinted background, drawn under the content and out to the card's
+    // border. With no cover colors it is the theme's popup color as a flat
+    // fill (a one-color gradient renders a shade off), like the other dropdowns.
     Rectangle {
       anchors.fill: parent
       anchors.margins: -popup.padding
       radius: Math.max(0, Style.cornerRadius - Style.space(2))
-      gradient: Gradient {
+      color: root.themeTop
+      Behavior on color { ColorAnimation { duration: Style.duration(250) } }
+      gradient: root.themed ? coverGradient : null
+      Gradient {
+        id: coverGradient
         GradientStop { position: 0.0; color: root.themeTop; Behavior on color { ColorAnimation { duration: Style.duration(250) } } }
         GradientStop { position: 0.55; color: root.themeMid; Behavior on color { ColorAnimation { duration: Style.duration(250) } } }
         GradientStop { position: 1.0; color: root.themeBottom; Behavior on color { ColorAnimation { duration: Style.duration(250) } } }
@@ -5516,12 +5630,13 @@ BarWidget {
                     opacity: row.current ? 1 : 0.5
                   }
                   HoverHandler { id: rowHover }
-                  Label {
+                  ScrollLabel {
                     anchors.left: num.right
                     anchors.right: rowAdd.visible ? rowAdd.left : dur.left
                     anchors.rightMargin: Style.space(6)
                     anchors.verticalCenter: parent.verticalCenter
                     text: row.modelData.title
+                    active: root.backCursor === row.index || rowHover.hovered
                     font.pixelSize: Style.font.bodySmall
                     font.bold: row.current
                     color: row.current ? root.themeAccent : root.themeFg
@@ -6715,12 +6830,13 @@ BarWidget {
                             border.width: tile.picked ? Math.max(2, Style.space(2)) : tileHover.hovered ? 1 : 0
                           }
                         }
-                        Label {
+                        ScrollLabel {
                           id: tileName
                           anchors.top: tileArt.bottom
                           anchors.topMargin: Style.space(3)
                           width: parent.width
                           text: tile.modelData.name
+                          active: tile.picked || tileHover.hovered
                           font.pixelSize: Style.font.caption
                           opacity: tile.picked || tileHover.hovered ? 1 : 0.75
                         }
@@ -6787,13 +6903,14 @@ BarWidget {
                     color: root.themeAccent
                     opacity: root.listCursor === plrow.at ? 0.22 : (plHover.hovered ? 0.08 : 0)
                   }
-                  Label {
+                  ScrollLabel {
                     anchors.left: parent.left
                     anchors.leftMargin: Style.space(6)
                     anchors.right: plSubRow.visible ? plSubRow.left : plStarRow.visible ? plStarRow.left : plCount.left
                     anchors.rightMargin: Style.space(6)
                     anchors.verticalCenter: parent.verticalCenter
                     text: plrow.modelData.name
+                    active: root.listCursor === plrow.at || plHover.hovered
                     font.pixelSize: Style.font.bodySmall
                   }
                   Label {
@@ -7501,9 +7618,10 @@ BarWidget {
                   anchors.verticalCenter: parent.verticalCenter
                   spacing: Style.space(1)
 
-                  Label {
+                  ScrollLabel {
                     width: parent.width
                     text: !res.it ? "" : res.kind === "artist" ? res.it.name : res.it.title
+                    active: (!root.browseAlbum && root.searchCursor === res.index) || resHover.hovered
                     font.pixelSize: Style.font.bodySmall
                     font.bold: true
                   }
@@ -7669,12 +7787,13 @@ BarWidget {
                       color: brow.current ? root.themeAccent : root.themeFg
                       opacity: brow.current ? 1 : brow.epState === "played" ? 0.3 : 0.5
                     }
-                    Label {
+                    ScrollLabel {
                       anchors.left: bnum.right
                       anchors.right: bmark.visible ? bmark.left : browAdd.visible ? browAdd.left : bdur.left
                       anchors.rightMargin: Style.space(6)
                       anchors.verticalCenter: parent.verticalCenter
                       text: brow.modelData.title
+                      active: (!!root.browseAlbum && root.searchCursor === brow.index) || browHover.hovered
                       font.pixelSize: Style.font.bodySmall
                       font.bold: brow.current
                       color: brow.current ? root.themeAccent : root.themeFg
