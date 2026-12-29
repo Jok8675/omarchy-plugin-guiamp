@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Mpris
@@ -11,13 +12,14 @@ import qs.Commons as Commons
 // show up here.
 //
 //   left click    open / close the dropdown
-//   right click   play / pause
+//   right click   hide / show the title (or lyric) text
 //   middle click  next track
 //   scroll        cliamp volume up / down
 //   ? in the dropdown   keys cheatsheet
 //   Q / Y in the dropdown   queue / playlists (or stations, shows, channels)
-//   Tab in search and the playlists sheet   next cliamp source
-//   1-9 in the dropdown   that source on the wheel (Alt+1-9 in search)
+//   Tab in browse / search   next cliamp source
+//   1-9 in the dropdown      that source (Alt+1-9 while typing)
+//   Ctrl+P / Ctrl+E          source switcher / manage sources popover
 //
 // Spotify, radio, podcasts, cliamp's channels and local playlists all play
 // here: whatever sources cliamp has set up (see "sources" below).
@@ -63,7 +65,7 @@ BarWidget {
     return a === "-" ? "" : a   // cliamp radio's placeholder for no album
   }
   // A live stream (internet radio): no length, no seeking.
-  readonly property bool isLive: nowFresh && nowTrack.realtime === true
+  readonly property bool isLive: nowFresh && nowTrack.live === true
   // A station's stream names it only with its first song title; until then
   // (or if it never does) the name it was played under stands in.
   readonly property string station: {
@@ -202,7 +204,7 @@ BarWidget {
   // omarchy-shell jok.guiamp search: open the dropdown straight to search
   // (bound to SUPER + CTRL + ALT + M). Again while searching closes it.
   function openToSearch() {
-    if (popupOpen && searchOpen) { close(); return }
+    if (popupOpen && listsOpen && listsTab === "playlists" && (searchField.activeFocus || searchMode)) { close(); return }
     openingToSearch = true
     popupOpen = true
     openingToSearch = false
@@ -216,7 +218,7 @@ BarWidget {
   // that shows.
   property bool openCheckDue: false
   function browseIfIdle() {
-    if (!popupOpen || hasTrack || listsOpen || searchOpen || flipped || lyricsOpen || keysOpen) return
+    if (!popupOpen || hasTrack || listsOpen || flipped || lyricsOpen || chaptersOpen || keysOpen) return
     listsTab = "playlists"
     listsOpen = true
   }
@@ -228,16 +230,29 @@ BarWidget {
     // omarchy-shell jok.guiamp isOpen: "true" while the dropdown is open.
     function isOpen(): string { return root.popupOpen ? "true" : "false" }
     // The open/close hotkey's release (see ~/.config/hypr/bindings.lua): a
-    // hold past keysPeekMs was a peek, so the dropdown closes again.
-    function release() { root.peekRelease() }
+    // hold past hotkeyPeekMs was a peek, so the dropdown closes again.
+    // releaseAt gets the time the key came up (date +%s%3N in the binding);
+    // release, from shortcuts added before that, is timed as it arrives.
+    function releaseAt(ms: string): void { root.peekRelease(Number(ms)) }
+    function release() { root.peekRelease(0) }
     // omarchy-shell jok.guiamp importOpml /path/to/podcasts.opml
     function importOpml(path: string): void { root.importFile(path) }
   }
 
   // When the dropdown last opened, for telling a hotkey peek from a tap.
+  // Timed from when the key came up, not from when the release gets here:
+  // opening keeps the shell busy for a moment (longer while lists load), and
+  // that wait made a quick tap look like a hold, so the dropdown flashed open
+  // and shut. The hotkey is a chord, often held a little longer than a key in
+  // the player, hence a longer limit than keysPeekMs.
   property real popupOpenedAt: 0
-  function peekRelease() {
-    if (popupOpen && popupOpenedAt > 0 && Date.now() - popupOpenedAt >= keysPeekMs) popupOpen = false
+  readonly property int hotkeyPeekMs: 500
+  function peekRelease(upAt) {
+    var held = (upAt > 0 ? upAt : Date.now()) - popupOpenedAt
+    if (popupOpen && popupOpenedAt > 0 && held >= hotkeyPeekMs) {
+      console.info("guiamp: hotkey held " + Math.round(held) + " ms, a peek: closing")
+      popupOpen = false
+    }
     popupOpenedAt = 0
   }
 
@@ -249,20 +264,27 @@ BarWidget {
   function parseStatus(raw) {
     var s
     try { s = root.cleanJson(JSON.parse(String(raw || ""))) } catch (e) { return }
-    if (!s || s.ok !== true) return
+    // cliamp 3's state: player, track (null when nothing is loaded), queue
+    // and settings.
+    if (!s || !s.player || typeof s.player !== "object") return
+    var q = s.queue && typeof s.queue === "object" ? s.queue : ({})
+    var set = s.settings && typeof s.settings === "object" ? s.settings : ({})
     statusRead = true
-    position = Number(s.position) || 0
+    position = Number(s.player.position) || 0
     positionAt = Date.now()
-    duration = Number(s.duration) || 0
-    shuffle = s.shuffle === true
-    repeatMode = String(s.repeat || "Off")
+    duration = Number(s.player.duration) || 0
+    if (chapters.length > 0) updateChapter()
+    shuffle = q.shuffle === true
+    // off, all or one; shown as Off, All, One.
+    var rp = String(q.repeat || "off")
+    repeatMode = rp.charAt(0).toUpperCase() + rp.slice(1)
     year = s.track ? (Number(s.track.year) || 0) : 0
     trackNumber = s.track ? (Number(s.track.track_number) || 0) : 0
-    trackIndex = Number(s.index)
-    trackTotal = Number(s.total) || 0
+    trackIndex = isFinite(Number(q.index)) ? Number(q.index) : -1
+    trackTotal = Number(q.length) || 0
     nowTrack = s.track && typeof s.track === "object" ? s.track : ({})
-    nowPlaylist = String(s.playlist || "")
-    if (!volumeDragging && !volumeSend.running && isFinite(Number(s.volume))) volumeDb = Number(s.volume)
+    nowPlaylist = typeof q.source === "string" ? q.source : ""
+    if (!volumeDragging && !volumeSend.running && isFinite(Number(set.volume))) volumeDb = Number(set.volume)
     // cliamp answered before it switched tracks: ask again shortly.
     if (currentPath !== "" && nowTrack.path !== currentPath && staleTries < 8) {
       staleTries++
@@ -296,6 +318,9 @@ BarWidget {
   function pluginFile(rel) { return decodeURIComponent(String(Qt.resolvedUrl(rel)).replace(/^[a-z]+:\/\//, "")) }
   readonly property string openScript: pluginFile("bin/cliamp-open")
   readonly property string sessionScript: pluginFile("bin/cliamp-session")
+  // A cliamp call with its result on one line; long lists a page a line.
+  readonly property string callScript: pluginFile("bin/cliamp-call")
+  readonly property string chaptersScript: pluginFile("bin/podcast-chapters")
   readonly property string setupScript: pluginFile("setup.sh")
   readonly property bool background: String(setting("background", true)) !== "false"
   function ensureCliamp() {
@@ -427,6 +452,111 @@ BarWidget {
     }
   }
 
+  // ---- cliamp's errors -----------------------------------------------------
+  //
+  // A track that won't play doesn't fail its IPC call: cliamp logs a warning
+  // (play "<path>": ...) and shows it on its own hidden screen, nowhere else.
+  // So the widget follows cliamp.log and puts those in a note at the bottom
+  // of the dropdown, in plain words, or in a notification while it is closed.
+
+  property string errorTitle: ""
+  property string errorText: ""
+  property string errorDetail: ""   // cliamp's own words, on hover
+  property string errorPath: ""
+  readonly property bool errorShown: errorText !== ""
+  readonly property bool errorRetry: errorPath !== "" && (errorPath === currentPath || errorPath === nowTrack.path)
+
+  Process {
+    id: logTail
+    running: true
+    command: ["sh", "-c", 'exec tail -n0 -F "${CLIAMP_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/cliamp}/cliamp.log" 2>/dev/null']
+    stdout: SplitParser { onRead: function(line) { root.takeLogLine(line) } }
+    onExited: logTailRestart.start()
+  }
+  Timer { id: logTailRestart; interval: 5000; onTriggered: logTail.running = true }
+  // The note goes once something plays, or after a minute.
+  Timer { id: errorHide; interval: 60000; onTriggered: root.clearError() }
+  // (onIsPlayingChanged also clears it.)
+
+  function clearError() { errorTitle = ""; errorText = ""; errorDetail = ""; errorPath = "" }
+
+  function takeLogLine(line) {
+    var m = /\blevel=(WARN|ERROR)\b.*?\bmsg="((?:[^"\\]|\\.)*)"/.exec(line)
+    if (!m) return
+    var msg = m[2].replace(/\\(.)/g, "$1")
+    var stamp = (/^time=(\S+)/.exec(line) || [])[1] || String(Date.now())
+    var play = /^play "([^"]*)": ([\s\S]*)$/.exec(msg)
+    var load = /^load URLs: ([\s\S]*)$/.exec(msg)
+    if (!play && !load) return
+    var path = play ? play[1] : ""
+    var why = play ? play[2] : load[1]
+    var name = path === "" ? ""
+      : nowTrack.path === path && nowTrack.title ? showText(nowTrack.title)
+      : currentPath === path ? title
+      : ""
+    errorTitle = !play ? "Couldn't load that list"
+      : name !== "" ? "Couldn't play " + name
+      : "Couldn't play that"
+    errorText = plainError(why)
+    errorDetail = why
+    errorPath = path
+    errorHide.restart()
+    errorNotice.claim(stamp)
+  }
+
+  // cliamp's error chain (Go: "open source: http get: ...: dial tcp ...:
+  // connect: network is unreachable") as one short sentence.
+  function plainError(e) {
+    var s = String(e).replace(/^play at \d+s: /, "")
+    if (/network is unreachable|no route to host|no such host|name resolution|lookup \S+[^:]*: (no such host|server misbehaving|i\/o timeout)/i.test(s)) return "No internet connection."
+    if (/i\/o timeout|deadline exceeded|handshake timeout|timed out/i.test(s)) return "The server didn't answer in time. Check the connection."
+    if (/connection refused/i.test(s)) return "The server refused the connection."
+    if (/connection reset|broken pipe|unexpected EOF/i.test(s)) return "The connection dropped."
+    if (/audio key/i.test(s)) return "Spotify wouldn't stream this track right now."
+    if (/stored auth|authenticat/i.test(s)) return "Spotify couldn't sign in."
+    var st = /\bstatus(?: code)?:? (\d{3})\b/i.exec(s) || /\b(\d{3}) (?:Not Found|Forbidden|Gone|Unauthorized|Internal Server Error|Bad Gateway|Service Unavailable)\b/i.exec(s)
+    if (st) {
+      var n = Number(st[1])
+      return n === 404 || n === 410 ? "It isn't on the server any more (" + n + ")."
+        : n === 401 || n === 403 ? "The server wouldn't let it play (" + n + ")."
+        : n === 429 ? "Too many requests. Try again in a minute."
+        : n >= 500 ? "The server had a problem (" + n + ")."
+        : "The server answered " + n + "."
+    }
+    if (/gated|restricted|unavailable/i.test(s)) return "This track isn't available."
+    if (/no such file|does not exist/i.test(s)) return "The file isn't there any more."
+    if (/unsupported|unknown format|decod/i.test(s)) return "cliamp can't play this kind of file."
+    var parts = s.split(": ")
+    var last = parts[parts.length - 1].trim()
+    return last === "" ? "Something went wrong." : last.charAt(0).toUpperCase() + last.slice(1) + (/[.!?]$/.test(last) ? "" : ".")
+  }
+
+  // While the dropdown is closed, a notification. One widget per monitor
+  // reads the same log: the first to claim a line's timestamp speaks for all
+  // (an open dropdown claims it at once, so it wins), and a second failure
+  // within 15 s only updates the note.
+  QtObject {
+    id: errorNotice
+    property string stamp: ""
+    function claim(s) { stamp = s; if (root.popupOpen) send(true); else errorNoticeSoon.restart() }
+    function send(quiet) {
+      Quickshell.execDetached(["sh", "-c",
+        'f="${XDG_RUNTIME_DIR:-/tmp}/guiamp-last-error"; exec 9>>"$f.lock"; flock 9; '
+        + 'read -r last when < "$f" 2>/dev/null; now=$(date +%s); '
+        + '[ "$last" = "$1" ] && exit 0; printf "%s %s\\n" "$1" "$now" > "$f"; '
+        + '[ "$4" = quiet ] && exit 0; [ -n "$when" ] && [ $((now - when)) -lt 15 ] && exit 0; '
+        + 'notify-send -a cliamp -i dialog-error "$2" "$3" 2>/dev/null; true',
+        "sh", stamp, root.errorTitle, root.errorText, quiet ? "quiet" : "loud"])
+    }
+  }
+  Timer { id: errorNoticeSoon; interval: 400; onTriggered: errorNotice.send(root.popupOpen) }
+
+  function retryError() {
+    clearError()
+    Quickshell.execDetached(["cliamp", "remote", "call", "player.play"])
+    refreshSoon.restart()
+  }
+
   // ---- sources -------------------------------------------------------------
   //
   // cliamp's configured providers (Spotify, radio, podcasts, ...), from
@@ -493,7 +623,7 @@ BarWidget {
           if (typeof list[i] === "string" && /^[a-z0-9_-]{1,32}$/.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
         if (JSON.stringify(out) === JSON.stringify(root.hiddenSources)) return
         root.hiddenSources = out
-        if (root.sourcesLoaded && root.isHidden(root.pickedSource) && !root.searchOpen && !root.listsOpen) root.pickedSource = root.firstShown()
+        if (root.sourcesLoaded && root.isHidden(root.pickedSource) && !root.listsOpen) root.pickedSource = root.firstShown()
       } catch (e) {}
     }
   }
@@ -539,38 +669,49 @@ BarWidget {
       } catch (e) {}
     }
   }
-  // Editing the sources: the carousel gives way to every source as a
-  // button, in search and the library. Click one (or arrows and Space) to
-  // hide or show it; drag it onto another's place (or Shift + arrows) to
-  // move it.
+  // Source switcher popover & inline source management: clicking the header
+  // pill (or Ctrl+P) opens a vertical list of sources; Manage (or Ctrl+E)
+  // lets you hide, show or reorder them in place.
+  property bool sourcePopoverOpen: false
+  property int sourcePopoverCursor: -1
   property bool sourcesEditing: false
   property int sourceEditCursor: -1
-  // A source being dragged: where it is from, and the place it is over.
-  property int sourceDragFrom: -1
-  property int sourceDragTo: -1
-  function dropSource() {
-    var from = sourceDragFrom, to = sourceDragTo
-    sourceDragFrom = -1
-    sourceDragTo = -1
-    if (sourcesEditing && to >= 0) moveSource(from, to)
-  }
-  function editSources() {
-    sourceEditCursor = -1
-    sourcesEditing = true
+  function openSourcePopover(edit) {
+    if (!listsOpen || listsTab !== "playlists") {
+      listsTab = "playlists"
+      listsOpen = true
+    }
+    sourcesEditing = !!edit
+    sourcePopoverOpen = true
+    if (sourcesEditing) {
+      sourceEditCursor = 0
+      for (var i = 0; i < sources.length; i++) if (sources[i].key === pickedSource) { sourceEditCursor = i; break }
+    } else {
+      sourcePopoverCursor = 0
+      for (var j = 0; j < shownSources.length; j++) if (shownSources[j].key === pickedSource) { sourcePopoverCursor = j; break }
+    }
     escCatcher.forceActiveFocus()
   }
-  function doneEditingSources() {
+  function closeSourcePopover() {
+    sourcePopoverOpen = false
     sourcesEditing = false
-    if (searchOpen && !browseAlbum && !browseArtist) searchField.forceActiveFocus()
+    sourcePopoverCursor = -1
+    sourceEditCursor = -1
   }
-  readonly property bool pickerOpen: popupOpen && (searchOpen || (listsOpen && listsTab === "playlists"))
-  onPickerOpenChanged: if (!pickerOpen) sourcesEditing = false
-  onSourcesEditingChanged: if (!sourcesEditing) { sourceDragFrom = -1; sourceDragTo = -1 }
-  // The picked source, or the first searchable one when it can't be searched.
-  readonly property string searchSource: {
-    for (var i = 0; i < searchSources.length; i++) if (searchSources[i].key === pickedSource) return pickedSource
-    return searchSources.length > 0 ? searchSources[0].key : "spotify"
+  function editSources() {
+    openSourcePopover(true)
   }
+  function doneEditingSources() {
+    closeSourcePopover()
+  }
+  readonly property bool pickerOpen: popupOpen && listsOpen && listsTab === "playlists"
+  onPickerOpenChanged: if (!pickerOpen) closeSourcePopover()
+  readonly property bool currentSourceSearchable: {
+    var s = findSource(pickedSource)
+    return !!(s && s.searchable)
+  }
+  // Unified source: search and library share the picked source.
+  readonly property string searchSource: pickedSource
   readonly property var sourceIcons: ({
     spotify: 0xF04C7, radio: 0xF0439, podcast: 0xF0994, cliamp: 0xF02CB, local: 0xF02CA,
     youtube: 0xF05C3, yt: 0xF05C3, ytmusic: 0xF05C3, soundcloud: 0xF04C0, mixcloud: 0xF015F,
@@ -609,16 +750,13 @@ BarWidget {
     for (var i = 0; i < list.length && i < 9; i++) if (list[i].key === key) return i + 1
     return 0
   }
-  // The source with number n: its library, or in search what to search.
+  // The source with number n: switch to it and open Browse.
   function pickSourceNumber(n) {
     var list = shownSources
     if (n < 1 || n > list.length) return
     var s = list[n - 1]
-    if (searchOpen && !listsOpen) {
-      if (s.searchable) pickedSource = s.key
-      return
-    }
     pickedSource = s.key
+    closeSourcePopover()
     listsTab = "playlists"
     listsOpen = true
   }
@@ -681,7 +819,7 @@ BarWidget {
       + '  if tmux -L cliamp capture-pane -p -t cliamp 2>/dev/null | grep -q "Sign in to Spotify"; then\n'
       + '    tmux -L cliamp send-keys -t cliamp Enter; echo started; exit 0\n'
       + '  fi\n'
-      + '  if [ $((i % 8)) -eq 7 ] && timeout 4 cliamp remote call --wait provider.playlists --params \'{"provider":"spotify","offset":0,"limit":1}\' 2>/dev/null | grep -q \'"state":"succeeded"\'; then\n'
+      + '  if [ $((i % 8)) -eq 7 ] && timeout 4 cliamp remote call provider.playlists --params \'{"provider":"spotify","offset":0,"limit":1}\' >/dev/null 2>&1; then\n'
       + '    echo ready; exit 0\n'
       + '  fi\n'
       + '  i=$((i+1)); sleep 0.25\n'
@@ -742,7 +880,7 @@ BarWidget {
     playlistCache = ({})
     playlistsFor = ""
     loadSources()
-    if (listsOpen && listsTab === "playlists" && pickedSource === "spotify" && !openPlaylist) loadPlaylists()
+    if (listsOpen && listsTab === "playlists" && pickedSource === "spotify" && !openPlaylist) loadPlaylists(true)
     if (searchOpen && searchSource === "spotify") runSearch()
   }
   // The sign-in page again, from the address cliamp logged for it.
@@ -754,12 +892,12 @@ BarWidget {
   }
   function takeSources(raw) {
     var r = jobResult(raw)
-    if (!r || !Array.isArray(r.providers)) return
+    if (!r || !Array.isArray(r.items)) return
     var first = [], rest = []
-    for (var i = 0; i < r.providers.length && i < 40; i++) {
-      var p = r.providers[i]
+    for (var i = 0; i < r.items.length && i < 40; i++) {
+      var p = r.items[i]
       if (!p || typeof p.key !== "string" || !/^[a-z0-9_-]{1,32}$/.test(p.key)) continue
-      var s = { key: p.key, name: String(p.name || p.key).slice(0, 40), searchable: p.searchable === true, catalog: p.catalog === true, albums: p.browse_albums === true }
+      var s = { key: p.key, name: String(p.name || p.key).slice(0, 40), searchable: p.search === true, catalog: p.catalog === true, albums: p.albums === true }
       if (s.key === "spotify") first.push(s)
       else rest.push(s)
     }
@@ -774,7 +912,7 @@ BarWidget {
     sourcesLoaded = true
     var playing = playingSource !== "" && findSource(playingSource) && !isHidden(playingSource) ? playingSource : ""
     var cur = findSource(pickedSource)
-    if (firstLoad && playing !== "" && !listsOpen && !searchOpen) pickedSource = playing
+    if (firstLoad && playing !== "" && !listsOpen) pickedSource = playing
     else if (!cur || (firstLoad && (playing === "" || cur.setup || isHidden(pickedSource)))) pickedSource = firstShown()
     // Stars and Subscribe buttons need these before they are first shown.
     loadSubs()
@@ -782,7 +920,7 @@ BarWidget {
   }
   Process {
     id: sourcesProc
-    command: ["cliamp", "remote", "call", "--wait", "provider.list"]
+    command: ["cliamp", "remote", "call", "provider.list"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.takeSources(text) }
   }
 
@@ -791,6 +929,8 @@ BarWidget {
   // playlist it was loaded from).
   readonly property string podcastFeed: nowFresh && nowTrack.provider_meta && typeof nowTrack.provider_meta["podcast.feed"] === "string"
     ? nowTrack.provider_meta["podcast.feed"] : ""
+  readonly property string podcastGuid: nowFresh && nowTrack.provider_meta && typeof nowTrack.provider_meta["podcast.guid"] === "string"
+    ? nowTrack.provider_meta["podcast.guid"] : ""
   readonly property string playingSource: {
     var p = currentPath
     if (/^spotify:/.test(p)) return "spotify"
@@ -827,7 +967,11 @@ BarWidget {
   // What the footer shows after the source's name.
   readonly property string sourceDetail: {
     if (playingSource === "radio") return "Live"
-    if (playingSource === "podcast") return trackNumber > 0 ? "Ep. " + trackNumber : ""
+    if (playingSource === "podcast") {
+      if (chapters.length > 0 && chapterIndex >= 0)
+        return (trackNumber > 0 ? "Ep. " + trackNumber + " · " : "") + "Ch. " + (chapterIndex + 1) + " of " + chapters.length
+      return trackNumber > 0 ? "Ep. " + trackNumber : ""
+    }
     if (playingSource === "spotify" || playingSource === "") {
       var ready = backState === "ready" && backKey === albumKey
       var pos = -1
@@ -863,6 +1007,26 @@ BarWidget {
   }
   property string lyricsFor: ""
 
+  // ---- chapters (podcasts) -----------------------------------------------
+  //
+  // Podcast chapters from the feed (Podcasting 2.0 JSON, Podlove Simple
+  // Chapters, show-notes timestamps) or embedded ID3/MP4 tags via
+  // bin/podcast-chapters. Follows the episode position just like lyrics.
+
+  property var chapters: []
+  property string chaptersSource: ""
+  property string chaptersFor: ""
+  property int chapterIndex: -1
+  property int chapterCursor: -1
+  property bool chaptersOpen: false
+  property real chaptersShown: chaptersOpen ? 1 : 0
+  Behavior on chaptersShown {
+    NumberAnimation { duration: Style.duration(root.chaptersOpen ? 280 : 220); easing.type: Easing.OutCubic }
+  }
+  readonly property bool hasChapters: playingSource === "podcast" && chapters.length > 0
+  readonly property var currentChapter: chapterIndex >= 0 && chapterIndex < chapters.length ? chapters[chapterIndex] : null
+  readonly property string chapterTitle: currentChapter ? String(currentChapter.title || "") : ""
+
   // ---- keys cheatsheet ---------------------------------------------------
   // ? (or the keyboard button in the footer) slides it over the dropdown,
   // like the lyrics sheet. Only one sheet is open at a time.
@@ -871,13 +1035,20 @@ BarWidget {
   Behavior on keysShown {
     NumberAnimation { duration: Style.duration(root.keysOpen ? 280 : 220); easing.type: Easing.OutCubic }
   }
-  readonly property real sheetShown: Math.max(lyricsShown, keysShown, listsShown)
+  readonly property real sheetShown: Math.max(lyricsShown, chaptersShown, keysShown, listsShown)
   onKeysOpenChanged: if (keysOpen) {
     lyricsOpen = false
+    chaptersOpen = false
     listsOpen = false
     if (!bindsProc.running) bindsProc.running = true
   }
-  onLyricsOpenChanged: if (lyricsOpen) { keysOpen = false; listsOpen = false }
+  onLyricsOpenChanged: if (lyricsOpen) { keysOpen = false; chaptersOpen = false; listsOpen = false }
+  onChaptersOpenChanged: if (chaptersOpen) {
+    keysOpen = false
+    lyricsOpen = false
+    listsOpen = false
+    chapterCursor = -1
+  }
 
   // ---- queue & playlists sheet ---------------------------------------------
   // Q opens it on the queue (the live playlist cliamp is playing through),
@@ -902,13 +1073,13 @@ BarWidget {
   function buildQueueRows(tracks, index) {
     var rows = [], waiting = []
     for (var i = 0; i < tracks.length; i++)
-      if (tracks[i].queue_position > 0 && i !== index) waiting.push({ track: tracks[i], at: i, waiting: true, first: false })
-    waiting.sort(function(a, b) { return a.track.queue_position - b.track.queue_position })
+      if (tracks[i].play_next > 0 && i !== index) waiting.push({ track: tracks[i], at: i, waiting: true, first: false })
+    waiting.sort(function(a, b) { return a.track.play_next - b.track.play_next })
     if (waiting.length > 0) waiting[0].first = true
     var placed = index < 0 || index >= tracks.length
     if (placed) rows = waiting.slice()
     for (var j = 0; j < tracks.length; j++) {
-      if (!(tracks[j].queue_position > 0) || j === index) rows.push({ track: tracks[j], at: j, waiting: false, first: false })
+      if (!(tracks[j].play_next > 0) || j === index) rows.push({ track: tracks[j], at: j, waiting: false, first: false })
       if (j === index) rows = rows.concat(waiting)
     }
     return rows
@@ -946,27 +1117,51 @@ BarWidget {
   // The open page is every show's latest episodes, not one show.
   readonly property bool latestOpen: !!openPlaylist && openPlaylist.latest === true
   readonly property string showFeed: showOpen && !latestOpen ? String(openPlaylist.id).replace(/^[cf]:/, "") : ""
-  // What the open list shows: a show's episodes without the played ones, if asked.
-  readonly property var plShown: showOpen && podHidePlayed
-    ? playlistTracks.filter(function(t) { return root.episodeState(t) !== "played" }) : playlistTracks
+  // Search within an open podcast show (and latest episodes).
+  property string epSearchText: ""
+  readonly property string epQuery: showOpen ? epSearchText.trim().toLowerCase() : ""
+  function episodeMatches(t, q) {
+    if (!q) return true
+    var hay = (String(t.title || "") + " " + String(t.artist || "") + " " + String(t.album || "") + " " + episodeDay(t)).toLowerCase()
+    var words = q.split(/\s+/)
+    for (var i = 0; i < words.length; i++) {
+      if (words[i] && hay.indexOf(words[i]) < 0) return false
+    }
+    return true
+  }
+  onEpQueryChanged: {
+    listCursor = -1
+    if (epQuery !== "") loadMoreEpisodes()
+  }
+  // What the open list shows: a show's episodes filtered by played state and search query.
+  readonly property var plShown: {
+    var list = showOpen && podHidePlayed
+      ? playlistTracks.filter(function(t) { return root.episodeState(t) !== "played" }) : playlistTracks
+    if (epQuery === "") return list
+    var q = epQuery
+    return list.filter(function(t) { return root.episodeMatches(t, q) })
+  }
   function loadMoreEpisodes() {
     if (!showOpen || latestOpen || playlistTracksState !== "ready" || playlistLoaded >= playlistTotal || plMoreProc.running) return
+    if (epQuery !== "" && playlistLoaded >= 5000) return
     plMoreProc.forId = openPlaylist.id
-    plMoreProc.command = ["cliamp", "remote", "call", "--wait", "provider.tracks", "--params",
+    plMoreProc.command = ["cliamp", "remote", "call", "provider.tracks", "--params",
       JSON.stringify({ provider: "podcast", playlist: openPlaylist.id, offset: playlistLoaded, limit: 200 })]
     plMoreProc.running = true
   }
   function takeMoreEpisodes(raw, forId) {
     if (!openPlaylist || openPlaylist.id !== forId) return
     var r = jobResult(raw)
-    if (!r || !Array.isArray(r.tracks) || r.tracks.length === 0) { playlistTotal = playlistLoaded; return }
+    if (!r || !Array.isArray(r.items) || r.items.length === 0) { playlistTotal = playlistLoaded; return }
     var all = playlistTracks.slice()
-    for (var i = 0; i < r.tracks.length; i++) {
-      var t = cleanTrack(r.tracks[i])
+    for (var i = 0; i < r.items.length; i++) {
+      var t = cleanTrack(r.items[i])
       if (t) all.push(t)
     }
-    playlistLoaded += r.tracks.length
+    playlistLoaded += r.items.length
     keepScroll(plTrackList, function() { root.playlistTracks = all })
+    // Keep scanning older pages while a search query is active so the full archive is searchable.
+    if (epQuery !== "" && playlistLoaded < playlistTotal && playlistLoaded < 5000) Qt.callLater(loadMoreEpisodes)
   }
   Process {
     id: plMoreProc
@@ -979,24 +1174,60 @@ BarWidget {
     listsTab = tab
     listsOpen = true
   }
-  onListsOpenChanged: if (listsOpen) {
-    lyricsOpen = false
-    keysOpen = false
-    listCursor = -1
-    queuePlaced = false
-    refreshListsTab()
+  onListsOpenChanged: {
+    if (listsOpen) {
+      lyricsOpen = false
+      chaptersOpen = false
+      keysOpen = false
+      listCursor = -1
+      queuePlaced = false
+      refreshListsTab()
+    } else {
+      podShowsOpen = false
+      closeSourcePopover()
+      closeSearch()
+      if (popupOpen) escCatcher.forceActiveFocus()
+    }
   }
   onListsTabChanged: {
     listCursor = -1
+    if (listsTab === "queue") closeSourcePopover()
     if (listsOpen) refreshListsTab()
   }
-  onOpenPlaylistChanged: listCursor = -1
+  onOpenPlaylistChanged: {
+    listCursor = -1
+    epSearchText = ""
+    if (epSearchField.text !== "") epSearchField.text = ""
+  }
+  property bool podShowsOpen: false
+  onPodShowsOpenChanged: listCursor = -1
+  readonly property bool hasPodcastSubs: Object.keys(podcastSubs).length > 0
+  readonly property bool podLatestView: listsOpen && listsTab === "playlists" && pickedSource === "podcast"
+    && !openPlaylist && !searchMode && !podShowsOpen && hasPodcastSubs
+  onPodLatestViewChanged: if (podLatestView) ensureLatest()
+  readonly property string filterQuery: !currentSourceSearchable && listsOpen && listsTab === "playlists" && !openPlaylist
+    ? searchQuery.trim().toLowerCase() : ""
+  readonly property var visiblePlaylists: {
+    if (filterQuery === "") return playlists
+    var q = filterQuery, out = []
+    for (var i = 0; i < playlists.length; i++) {
+      var p = playlists[i]
+      if ((p.name && p.name.toLowerCase().indexOf(q) >= 0)
+          || (p.section && p.section.toLowerCase().indexOf(q) >= 0)) out.push(p)
+    }
+    return out
+  }
   onListCursorChanged: Qt.callLater(root.showListCursor)
-  function activeListView() { return listsTab === "queue" ? queueList : (openPlaylist ? plTrackList : playlistList) }
+  function activeListView() { return listsTab === "queue" ? queueList : (openPlaylist ? plTrackList : (podLatestView ? latestList : playlistList)) }
   // Scroll the row (or the podcast tile) the keyboard is on into view.
   function showListCursor() {
     if (listCursor < 0) return
     var view = activeListView()
+    if (view === latestList) {
+      if (listCursor === 0) latestList.contentY = latestList.originY
+      else latestList.positionViewAtIndex(listCursor - 1, ListView.Contain)
+      return
+    }
     if (view !== playlistList || podHead === 0) view.positionViewAtIndex(listCursor, ListView.Contain)
     else if (listCursor < podGridStart) playlistList.contentY = playlistList.originY
     else if (listCursor < podHead) playlistList.showTile(listCursor - podGridStart)
@@ -1005,12 +1236,17 @@ BarWidget {
 
   function refreshListsTab() {
     if (listsTab === "queue") refreshQueue()
-    else loadPlaylists()
+    else {
+      loadPlaylists()
+      if (podLatestView) ensureLatest()
+    }
   }
 
   function activeListLength() {
     if (listsTab === "queue") return queueRows.length
-    return openPlaylist ? plShown.length : playlists.length
+    if (openPlaylist) return plShown.length
+    if (podLatestView) return 1 + latestShown.length
+    return visiblePlaylists.length
   }
 
   function activateListRow(i) {
@@ -1018,7 +1254,12 @@ BarWidget {
     // An episode plays on its own; anything else plays its list from there.
     if (showOpen) { if (i >= 0 && i < plShown.length) playOnly(plShown[i]); return }
     if (openPlaylist) { playPlaylist(openPlaylist, Math.max(0, i)); return }
-    if (i >= 0 && i < playlists.length) openPlaylistTracks(playlists[i])
+    if (podLatestView) {
+      if (i === 0) { podShowsOpen = true; return }
+      if (i >= 1 && i - 1 < latestShown.length) playOnly(latestShown[i - 1])
+      return
+    }
+    if (i >= 0 && i < visiblePlaylists.length) openPlaylistTracks(visiblePlaylists[i])
   }
 
   // -- queue
@@ -1029,13 +1270,12 @@ BarWidget {
 
   function takeQueueList(raw) {
     var r = jobResult(raw)
-    if (!r || !Array.isArray(r.tracks)) {
+    if (!r || !Array.isArray(r.items)) {
       if (queueState !== "ready") queueState = "error"
       return
     }
     var out = []
-    for (var i = 0; i < r.tracks.length; i++) if (r.tracks[i]) out.push(r.tracks[i])
-    // cliamp leaves out an index of 0.
+    for (var i = 0; i < r.items.length; i++) if (r.items[i]) out.push(r.items[i])
     var idx = Number(r.index)
     setQueue(out, out.length === 0 ? -1 : (isFinite(idx) ? idx : 0), queuePlaced)
     queueState = "ready"
@@ -1050,7 +1290,7 @@ BarWidget {
     if (!row) return
     // The song that's up next is skipped to, so cliamp plays it as queued:
     // jumped to, it would stay waiting and play a second time.
-    if (row.waiting && row.first) runOps([["next", {}]])
+    if (row.waiting && row.first) runOps([["player.next", {}]])
     else Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "--params", JSON.stringify({ index: row.at })])
     if (!row.waiting) setQueue(queueTracks, row.at, true)
     refreshSoon.restart()
@@ -1082,7 +1322,7 @@ BarWidget {
     next.splice(row.at, 1)
     // The songs waiting behind it move up.
     if (row.waiting) next = next.map(function(t) {
-      return t.queue_position > row.track.queue_position ? Object.assign({}, t, { queue_position: t.queue_position - 1 }) : t
+      return t.play_next > row.track.play_next ? Object.assign({}, t, { play_next: t.play_next - 1 }) : t
     })
     setQueue(next, row.at < queueIndex ? queueIndex - 1 : queueIndex, true)
     if (listCursor >= queueRows.length) listCursor = queueRows.length - 1
@@ -1098,7 +1338,7 @@ BarWidget {
     while (j >= 0 && j < queueRows.length && queueRows[j].waiting) j += by
     if (j < 0 || j >= queueRows.length) return
     var from = row.at, to = queueRows[j].at
-    Quickshell.execDetached(["cliamp", "remote", "call", "queue.move", "--params", JSON.stringify({ index: from, to: to })])
+    Quickshell.execDetached(["cliamp", "remote", "call", "queue.move", "--params", JSON.stringify({ from: from, to: to })])
     var next = queueTracks.slice()
     var t = next.splice(from, 1)[0]
     next.splice(to, 0, t)
@@ -1115,17 +1355,90 @@ BarWidget {
   Process {
     id: queueListProc
     property bool skip: false
-    command: ["cliamp", "remote", "call", "--wait", "queue.list", "--params", "{\"offset\":0,\"limit\":1000}"]
+    command: [root.callScript, "--pages", "1000", "queue.list"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: if (!queueListProc.skip) root.takeQueueList(text) }
     onExited: function(code) { if (queueListProc.skip) { queueListProc.skip = false; return } if (code !== 0 && root.queueState === "loading") root.queueState = "error" }
   }
   // Re-read the queue once a change has settled.
   Timer { id: queueRefreshSoon; interval: 1500; onTriggered: if (root.listsOpen) root.refreshQueue() }
 
+  // Disk cache for playlists & catalogs (Spotify, Radio, Podcasts) plus
+  // per-source freshness TTL so switching sources doesn't re-fetch on every click.
+  property var playlistCacheAt: ({})
+  readonly property int playlistTtlMs: 3 * 60 * 1000
+  readonly property var diskCachedSources: ({ spotify: true, radio: true, podcast: true })
+  function savePlaylistsDiskCache() {
+    var out = {}
+    for (var k in diskCachedSources) {
+      var list = playlistCache[k]
+      if (Array.isArray(list) && list.length > 0) out[k] = { at: playlistCacheAt[k] || Date.now(), items: list.slice(0, 500) }
+    }
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/playlists-cache.json"',
+      "sh", stateDir, JSON.stringify(out)])
+  }
+  FileView {
+    id: playlistsCacheFile
+    path: root.stateDir + "/playlists-cache.json"
+    printErrors: false
+    onLoaded: {
+      try {
+        var data = JSON.parse(text())
+        if (!data || typeof data !== "object") return
+        var c = root.playlistCache, atMap = root.playlistCacheAt, albs = [], subs = {}
+        var changed = false
+        for (var src in root.diskCachedSources) {
+          var entry = data[src]
+          if (!entry || !Array.isArray(entry.items)) continue
+          var out = []
+          for (var i = 0; i < entry.items.length && out.length < 500; i++) {
+            var p = entry.items[i]
+            if (!p || typeof p.id !== "string" || p.id === "") continue
+            var e = {
+              id: p.id.slice(0, 1024),
+              name: String(p.name || p.id).slice(0, 200),
+              section: String(p.section || "").slice(0, 80),
+              count: Number(p.count) || 0,
+              provider: src
+            }
+            if (p.fav !== undefined) e.fav = !!p.fav
+            if (p.isAlbum) {
+              e.isAlbum = true
+              e.albumId = String(p.albumId || "").slice(0, 1024)
+              if (src === "spotify") albs.push(e)
+            }
+            if (src === "podcast" && e.id.indexOf("f:") === 0) subs[root.feedKey(e.id.slice(2))] = e.id.slice(2)
+            out.push(e)
+          }
+          if (out.length > 0 && !c[src]) {
+            c[src] = out
+            // Mark disk-loaded entries slightly stale so a background refresh runs once if needed,
+            // while still displaying instantly.
+            atMap[src] = Number(entry.at) || 0
+            changed = true
+          }
+        }
+        if (!changed) return
+        root.playlistCache = c
+        root.playlistCacheAt = atMap
+        if (albs.length > 0 && !root.albumRows["spotify"]) {
+          var m = root.albumRows
+          m["spotify"] = albs
+          root.albumRows = m
+        }
+        if (Object.keys(subs).length > 0 && Object.keys(root.podcastSubs).length === 0) root.podcastSubs = subs
+        if (c[root.pickedSource] && root.playlistsState !== "ready" && root.playlists.length === 0) {
+          root.playlists = c[root.pickedSource]
+          root.playlistsState = "ready"
+          root.playlistsFor = root.pickedSource
+        }
+      } catch (e) {}
+    }
+  }
+
   // -- playlists
   // Sources with a catalog (radio, podcasts) list it: it holds their saved
   // entries as well as the top stations or shows. The rest list playlists.
-  function loadPlaylists() {
+  function loadPlaylists(force) {
     var src = pickedSource, s = findSource(src)
     if (s && s.setup) {
       playlists = []
@@ -1133,15 +1446,22 @@ BarWidget {
       playlistsFor = src
       return
     }
+    var cached = playlistCache[src]
+    var fresh = !force && cached && playlistCacheAt[src] && (Date.now() - playlistCacheAt[src] < playlistTtlMs)
     if (playlistsFor !== src) {
-      var cached = playlistCache[src]
       playlists = cached || []
       playlistsState = cached ? "ready" : "loading"
       playlistsFor = src
-    } else if (playlistsState !== "ready") playlistsState = "loading"
+    } else if (playlistsState !== "ready") {
+      if (cached) { playlists = cached; playlistsState = "ready" }
+      else playlistsState = "loading"
+    }
+    if (fresh) return
     playlistsProc.forSource = src
-    playlistsProc.command = ["cliamp", "remote", "call", "--wait", s && s.catalog ? "provider.catalog" : "provider.playlists",
-      "--params", JSON.stringify({ provider: src, offset: 0, limit: 1000 })]
+    // A catalog (radio's popular stations, the podcast charts) is loaded
+    // into cliamp first, then listed with the source's own playlists.
+    playlistsProc.command = [callScript].concat(s && s.catalog ? ["--catalog", "500"] : [],
+      ["--pages", "1000", "provider.playlists", JSON.stringify({ provider: src })])
     rerun(playlistsProc)
     if (s && s.albums) loadAlbums(src)
   }
@@ -1175,6 +1495,7 @@ BarWidget {
     if (pickerOpen && !Style.reduceMotion) sourceSlideAnim.restart()
     if (listsOpen && listsTab === "playlists") {
       openPlaylist = null
+      podShowsOpen = false
       listCursor = -1
       loadPlaylists()
     }
@@ -1188,7 +1509,7 @@ BarWidget {
       return
     }
     clearSignIn(forSource)
-    var list = Array.isArray(r.playlists) ? r.playlists : []
+    var list = Array.isArray(r.items) ? r.items : []
     var out = []
     for (var i = 0; i < list.length; i++) {
       var pl = list[i]
@@ -1209,8 +1530,6 @@ BarWidget {
     }
     if (forSource === "podcast") {
       takeSubsFrom(list)
-      // With subscriptions, their latest episodes are one list, first.
-      if (out.length > 0 && out[0].section === "Subscriptions" && /^f:/.test(out[0].id)) out.unshift(latestEntry)
     }
     if (forSource === "radio") {
       takeFavsFrom(list)
@@ -1237,6 +1556,10 @@ BarWidget {
     var cache = playlistCache
     cache[forSource] = out
     playlistCache = cache
+    var atMap = playlistCacheAt
+    atMap[forSource] = Date.now()
+    playlistCacheAt = atMap
+    if (diskCachedSources[forSource]) savePlaylistsDiskCache()
   }
 
   // -- podcast episodes: new, started, played
@@ -1293,7 +1616,7 @@ BarWidget {
   // there are subscriptions), then the subscriptions as the grid's tiles.
   // The rest of the list follows as rows. The keyboard cursor counts through
   // all of them in `playlists` order.
-  readonly property int podGridStart: pickedSource === "podcast" && playlists.length > 0 && playlists[0].latest === true ? 1 : 0
+  readonly property int podGridStart: 0
   readonly property int podGridCount: {
     if (pickedSource !== "podcast") return 0
     var n = podGridStart
@@ -1325,42 +1648,100 @@ BarWidget {
   readonly property int latestPerShow: 5
   readonly property int latestMax: 150
   property var latestEpisodes: []
+  property string latestState: "idle"   // idle | loading | ready | error
   property real latestAt: 0
+  readonly property bool latestLoading: latestProc.running
+  readonly property var latestShown: podHidePlayed
+    ? latestEpisodes.filter(function(t) { return episodeState(t) !== "played" })
+    : latestEpisodes
+  function saveLatestCache(list, at) {
+    var payload = JSON.stringify({ at: at, episodes: list.slice(0, latestMax) })
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/latest-episodes.json"',
+      "sh", stateDir, payload])
+  }
+  FileView {
+    id: latestCacheFile
+    path: root.stateDir + "/latest-episodes.json"
+    printErrors: false
+    onLoaded: {
+      try {
+        var data = JSON.parse(text())
+        if (!data || !Array.isArray(data.episodes)) return
+        var out = []
+        for (var i = 0; i < data.episodes.length && out.length < root.latestMax; i++) {
+          var t = root.cleanTrack(data.episodes[i])
+          if (t && root.episodeKey(t) !== "") out.push(t)
+        }
+        if (out.length === 0) return
+        if (root.latestEpisodes.length === 0) {
+          root.latestEpisodes = out
+          root.latestAt = Number(data.at) || 0
+          root.latestState = "ready"
+        }
+      } catch (e) {}
+    }
+  }
+  function ensureLatest() {
+    if (!hasPodcastSubs) { latestState = "ready"; return }
+    if (latestEpisodes.length > 0) latestState = "ready"
+    if (latestEpisodes.length === 0 || Date.now() - latestAt > 5 * 60 * 1000) {
+      if (latestEpisodes.length === 0) latestState = "loading"
+      if (!latestProc.running) loadLatest()
+    }
+  }
+  property var latestBuf: []
   function loadLatest() {
     var feeds = []
     for (var k in podcastSubs) feeds.push(podcastSubs[k])
-    if (feeds.length === 0) { playlistTracksState = "ready"; return }
+    if (feeds.length === 0) { latestState = "ready"; playlistTracksState = "ready"; return }
+    latestBuf = []
+    if (latestEpisodes.length === 0) latestState = "loading"
     var args = feeds.slice(0, 500).map(function(f) {
       return JSON.stringify({ provider: "podcast", playlist: "f:" + f, offset: 0, limit: root.latestPerShow })
     })
+    // Run 10 feeds in parallel with an 8 s per-feed cap so one slow feed
+    // never stalls the rest, streaming each show's JSON line as it finishes.
     latestProc.command = ["sh", "-c",
-      'tmp=$(mktemp -d) || exit 1; trap \'rm -rf "$tmp"\' EXIT\n'
-      + 'i=0; for p in "$@"; do i=$((i+1)); printf "%s\\0%s\\0" "$tmp/$i" "$p"; done'
-      + ' | xargs -0 -P 6 -n 2 sh -c \'timeout 25 cliamp remote call --wait provider.tracks --params "$2" > "$1" 2>/dev/null\' sh\n'
-      + 'for f in "$tmp"/*; do [ -s "$f" ] && { tr -d "\\n" < "$f"; echo; }; done; true', "sh"].concat(args)
+      'for p in "$@"; do printf "%s\\0" "$p"; done'
+      + ' | xargs -0 -P 10 -n 1 sh -c \'out=$(timeout 8 cliamp remote call provider.tracks --params "$1" 2>/dev/null | tr -d "\\n"); [ -n "$out" ] && printf "%s\\n" "$out"\' sh; true', "sh"].concat(args)
     rerun(latestProc)
   }
-  function takeLatest(raw) {
-    var lines = String(raw || "").split("\n"), all = []
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].trim() === "") continue
-      var r = jobResult(lines[i])
-      if (!r || !Array.isArray(r.tracks)) continue
-      for (var j = 0; j < r.tracks.length && j < latestPerShow; j++) {
-        var t = cleanTrack(r.tracks[j])
-        if (t && episodeKey(t) !== "") all.push({ t: t, day: episodeDate(t), n: all.length })
+  function takeLatestLine(line) {
+    if (!line || line.trim() === "") return
+    var r = jobResult(line)
+    if (!r || !Array.isArray(r.items)) return
+    var added = false
+    for (var j = 0; j < r.items.length && j < latestPerShow; j++) {
+      var t = cleanTrack(r.items[j])
+      if (t && episodeKey(t) !== "") {
+        latestBuf.push({ t: t, day: episodeDate(t), n: latestBuf.length })
+        added = true
       }
     }
+    // On a cold load (no cached episodes yet), stream results onto the screen
+    // as feeds arrive instead of waiting for the slowest one.
+    if (added && latestEpisodes.length === 0 && !latestFlush.running) latestFlush.start()
+  }
+  function applyLatest(finalize) {
+    var all = latestBuf.slice()
     var showing = !!openPlaylist && openPlaylist.latest === true
     if (all.length === 0) {
-      if (showing && playlistTracksState === "loading") playlistTracksState = latestProc.failed ? "error" : "ready"
+      if (finalize) {
+        if (latestState === "loading") latestState = latestProc.failed ? "error" : "ready"
+        if (showing && playlistTracksState === "loading") playlistTracksState = latestProc.failed ? "error" : "ready"
+      }
       return
     }
     // Newest first; episodes of one day stay in the order they came.
     all.sort(function(a, b) { return a.day < b.day ? 1 : a.day > b.day ? -1 : a.n - b.n })
     var out = all.slice(0, latestMax).map(function(e) { return e.t })
-    latestEpisodes = out
-    latestAt = Date.now()
+    if (latestState === "ready") keepScroll(latestList, function() { root.latestEpisodes = out })
+    else latestEpisodes = out
+    latestState = "ready"
+    if (finalize) {
+      latestAt = Date.now()
+      saveLatestCache(out, latestAt)
+    }
     if (!showing) return
     playlistLoaded = out.length
     playlistTotal = out.length
@@ -1368,16 +1749,21 @@ BarWidget {
     else playlistTracks = out
     playlistTracksState = "ready"
   }
+  Timer {
+    id: latestFlush
+    interval: 250
+    onTriggered: root.applyLatest(false)
+  }
   Process {
     id: latestProc
     property bool skip: false
     property bool failed: false
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: if (!latestProc.skip) root.takeLatest(text) }
+    stdout: SplitParser { onRead: function(line) { if (!latestProc.skip) root.takeLatestLine(line) } }
     onExited: function(code) {
+      latestFlush.stop()
       if (latestProc.skip) { latestProc.skip = false; return }
       latestProc.failed = code !== 0
-      if (code !== 0 && root.openPlaylist && root.openPlaylist.latest === true && root.playlistTracksState === "loading")
-        root.playlistTracksState = "error"
+      root.applyLatest(true)
     }
   }
   FileView {
@@ -1561,16 +1947,16 @@ BarWidget {
   property var albumRows: ({})   // source -> rows
   function loadAlbums(src) {
     albumsProc.forSource = src
-    albumsProc.command = ["cliamp", "remote", "call", "--wait", "provider.albums", "--params",
+    albumsProc.command = ["cliamp", "remote", "call", "provider.albums", "--params",
       JSON.stringify({ provider: src, offset: 0, limit: 100 })]
     rerun(albumsProc)
   }
   function takeAlbums(raw, forSource) {
     var r = jobResult(raw)
-    if (!r || !Array.isArray(r.albums)) return
+    if (!r || !Array.isArray(r.items)) return
     var rows = []
-    for (var i = 0; i < r.albums.length && rows.length < 100; i++) {
-      var a = r.albums[i]
+    for (var i = 0; i < r.items.length && rows.length < 100; i++) {
+      var a = r.items[i]
       if (!a || (typeof a.id !== "string" && typeof a.id !== "number")) continue
       var id = String(a.id).slice(0, 1024), name = String(a.name || id).slice(0, 200)
       var who = String(a.artist || "").slice(0, 100)
@@ -1586,6 +1972,10 @@ BarWidget {
       var cache = playlistCache
       cache[forSource] = list
       playlistCache = cache
+      var atMap = playlistCacheAt
+      atMap[forSource] = Date.now()
+      playlistCacheAt = atMap
+      if (diskCachedSources[forSource]) savePlaylistsDiskCache()
     }
   }
   Process {
@@ -1594,6 +1984,28 @@ BarWidget {
     property string forSource: ""
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: if (!albumsProc.skip) root.takeAlbums(text, albumsProc.forSource) }
     onExited: skip = false
+  }
+
+  // In-memory LRU cache for opened playlists, albums and podcast shows so
+  // drilling in and out is instant (5 min TTL).
+  property var tracklistCache: ({})
+  property var tracklistCacheOrder: []
+  readonly property int tracklistCacheMax: 24
+  readonly property int tracklistTtlMs: 5 * 60 * 1000
+  function trackCacheKey(provider, id, isAlbum) {
+    return (provider || "spotify") + "\u0000" + (isAlbum ? "a:" : "p:") + String(id || "")
+  }
+  function putTrackCache(key, tracks, total, loaded) {
+    if (!key || !Array.isArray(tracks) || tracks.length === 0) return
+    var m = tracklistCache, ord = tracklistCacheOrder.filter(function(k) { return k !== key })
+    m[key] = { tracks: tracks, total: total, loaded: loaded, at: Date.now() }
+    ord.push(key)
+    while (ord.length > tracklistCacheMax) {
+      var evict = ord.shift()
+      delete m[evict]
+    }
+    tracklistCache = m
+    tracklistCacheOrder = ord
   }
 
   function openPlaylistTracks(pl) {
@@ -1617,27 +2029,36 @@ BarWidget {
       return
     }
     openPlaylist = pl
-    playlistTracks = []
-    playlistTotal = 0
-    playlistLoaded = 0
-    playlistTracksState = "loading"
+    var ckey = trackCacheKey(pl.provider, pl.isAlbum ? pl.albumId : pl.id, pl.isAlbum)
+    var cached = tracklistCache[ckey]
+    if (cached && cached.tracks && cached.tracks.length > 0) {
+      playlistTracks = cached.tracks
+      playlistTotal = cached.total
+      playlistLoaded = cached.loaded
+      playlistTracksState = "ready"
+      if (Date.now() - cached.at < tracklistTtlMs) return
+    } else {
+      playlistTracks = []
+      playlistTotal = 0
+      playlistLoaded = 0
+      playlistTracksState = "loading"
+    }
     plTracksProc.forId = pl.id
     // Podcast feeds run to thousands of episodes; the newest few hundred will do.
     plTracksProc.command = pl.isAlbum
-      ? ["cliamp", "remote", "call", "--wait", "provider.album_tracks", "--params",
-          JSON.stringify({ provider: pl.provider, album: pl.albumId, offset: 0, limit: 1000 })]
-      : ["cliamp", "remote", "call", "--wait", "provider.tracks", "--params",
-          JSON.stringify({ provider: pl.provider || "spotify", playlist: pl.id, offset: 0, limit: pl.provider === "podcast" ? 200 : 1000 })]
+      ? [callScript, "--pages", "1000", "provider.album_tracks", JSON.stringify({ provider: pl.provider, album: pl.albumId })]
+      : [callScript, "--pages", pl.provider === "podcast" ? "200" : "1000", "provider.tracks",
+          JSON.stringify({ provider: pl.provider || "spotify", playlist: pl.id })]
     rerun(plTracksProc)
   }
 
   function takePlaylistTracks(raw, forId) {
     if (!openPlaylist || openPlaylist.id !== forId) return
     var r = jobResult(raw)
-    if (!r) { playlistTracksState = "error"; return }
+    if (!r) { if (playlistTracksState !== "ready") playlistTracksState = "error"; return }
     // Spotify answers with no tracks at all for some playlists (its own and
     // algorithmic ones): that is an empty list, not a failure.
-    var list = Array.isArray(r.tracks) ? r.tracks : []
+    var list = Array.isArray(r.items) ? r.items : []
     var out = []
     for (var i = 0; i < list.length; i++) {
       var t = cleanTrack(list[i])
@@ -1645,7 +2066,7 @@ BarWidget {
     }
     // A radio station is a single live stream, and some albums are one long
     // track (a Mixcloud show): play it rather than list it.
-    if (out.length === 1 && (out[0].realtime || openPlaylist.isAlbum)) {
+    if (out.length === 1 && (out[0].live || openPlaylist.isAlbum)) {
       var pl = openPlaylist
       openPlaylist = null
       playPlaylist(pl, 0)
@@ -1654,20 +2075,23 @@ BarWidget {
     }
     playlistLoaded = list.length
     playlistTotal = Math.max(list.length, Number(r.total) || 0)
-    playlistTracks = out
+    if (playlistTracksState === "ready") keepScroll(plTrackList, function() { root.playlistTracks = out })
+    else playlistTracks = out
     playlistTracksState = "ready"
+    putTrackCache(trackCacheKey(openPlaylist.provider, openPlaylist.isAlbum ? openPlaylist.albumId : openPlaylist.id, openPlaylist.isAlbum),
+      out, playlistTotal, playlistLoaded)
+    if (epQuery !== "" && playlistLoaded < playlistTotal) Qt.callLater(loadMoreEpisodes)
   }
 
-  // The playlist replaces the queue, then playback jumps to track `index`,
-  // so skipping carries on through the playlist. Songs waiting to play next
+  // The playlist replaces the queue and plays from track `index`, so
+  // skipping carries on through the playlist. Songs waiting to play next
   // are kept. Shows the queue after.
   function playPlaylist(pl, index) {
     if (!pl) return
-    var load = pl.isAlbum ? ["provider.load_album", { provider: pl.provider, album: pl.albumId }]
-      : ["provider.load", { provider: pl.provider || "spotify", playlist: pl.id }]
-    var at = Math.max(0, index)
+    var load = loadOp(pl.isAlbum ? { provider: pl.provider, album: pl.albumId }
+      : { provider: pl.provider || "spotify", playlist: pl.id }, index)
     withQueue(function(q) {
-      root.runOps([load, ["queue.play", { index: at }]].concat(root.requeueOps(root.pendingOf(q))))
+      root.runOps([load].concat(root.requeueOps(root.pendingOf(q))))
     })
     queuePlaced = false
     queueState = "loading"
@@ -1715,7 +2139,7 @@ BarWidget {
     }
     if (listsOpen && listsTab === "playlists" && openPlaylist && openPlaylist.provider === "podcast" && !latestOpen)
       return String(openPlaylist.id).replace(/^[cf]:/, "")
-    if (listsOpen && listsTab === "playlists" && !openPlaylist && pickedSource === "podcast" && listCursor >= 0) {
+    if (listsOpen && listsTab === "playlists" && !openPlaylist && !podLatestView && pickedSource === "podcast" && listCursor >= 0) {
       var pl = playlists[listCursor]
       if (pl && /^[cf]:https?:/.test(pl.id)) return pl.id.slice(2)
     }
@@ -1730,18 +2154,18 @@ BarWidget {
     for (var k in podcastSubs) if (k !== key) m[k] = podcastSubs[k]
     if (!on) m[key] = feed
     podcastSubs = m
-    subToggle.command = ["cliamp", "remote", "call", "--wait", "provider.favorite", "--params",
+    subToggle.command = ["cliamp", "remote", "call", "provider.favorite", "--params",
       JSON.stringify({ provider: "podcast", playlist: id })]
     subToggle.running = true
   }
   Process {
     id: subsProc
-    command: ["cliamp", "remote", "call", "--wait", "provider.playlists", "--params", "{\"provider\":\"podcast\",\"offset\":0,\"limit\":1000}"]
+    command: ["cliamp", "remote", "call", "provider.playlists", "--params", "{\"provider\":\"podcast\",\"offset\":0,\"limit\":500}"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         var r = root.jobResult(text)
-        if (r && Array.isArray(r.playlists)) root.takeSubsFrom(r.playlists)
+        if (r && Array.isArray(r.items)) root.takeSubsFrom(r.items)
       }
     }
   }
@@ -1790,7 +2214,7 @@ BarWidget {
     var cache = playlistCache
     delete cache["radio"]
     playlistCache = cache
-    if (listsOpen && listsTab === "playlists" && pickedSource === "radio" && !openPlaylist) loadPlaylists()
+    if (listsOpen && listsTab === "playlists" && pickedSource === "radio" && !openPlaylist) loadPlaylists(true)
   }
   // Star or unstar one of the plugin's own: a station as cliamp hands it over
   // ({ title, path, provider_meta }), or from the playing track.
@@ -1804,13 +2228,13 @@ BarWidget {
   }
   // A station row in search results: cliamp's favorite if it is one, else the plugin's.
   function toggleSearchStation(t) {
-    if (!t || !t.realtime) return
+    if (!t || !t.live) return
     if (isCliampFav(t.path)) toggleStation({ id: "f:" + t.path })
     else toggleMyStation(t.title, t.path, t.provider_meta)
   }
   // Play one of the plugin's favorites: a station is a single live stream.
   function playMyStation(st) {
-    var track = { title: st.name, path: st.url, stream: true, realtime: true }
+    var track = { title: st.name, path: st.url, stream: true, live: true }
     if (st.meta && Object.keys(st.meta).length > 0) track.provider_meta = st.meta
     playOnly(track)
   }
@@ -1868,26 +2292,26 @@ BarWidget {
     favStep.id = id
     // The favorites just before the toggle and just after, a line each.
     favStep.command = ["sh", "-c",
-      'cliamp remote call --wait provider.playlists --params "$2"; echo; '
-      + 'cliamp remote call --wait provider.favorite --params "$1" >/dev/null 2>&1; '
-      + 'cliamp remote call --wait provider.playlists --params "$2"',
+      'cliamp remote call provider.playlists --params "$2" | tr -d "\\n"; echo; '
+      + 'cliamp remote call provider.favorite --params "$1" >/dev/null 2>&1; '
+      + 'cliamp remote call provider.playlists --params "$2" | tr -d "\\n"',
       "sh", JSON.stringify({ provider: "radio", playlist: id }),
-      JSON.stringify({ provider: "radio", offset: 0, limit: 1000 })]
+      JSON.stringify({ provider: "radio", offset: 0, limit: 500 })]
     favStep.running = true
   }
   function takeFavStep(text) {
     var lines = String(text || "").split("\n").filter(function(l) { return l.trim() !== "" })
     var was = lines.length >= 2 ? jobResult(lines[0]) : null
     var r = lines.length >= 1 ? jobResult(lines[lines.length - 1]) : null
-    if (r && Array.isArray(r.playlists)) takeFavsFrom(r.playlists)
+    if (r && Array.isArray(r.items)) takeFavsFrom(r.items)
     // Starring the playing station by its place in the list: if the list had
     // moved on, the toggle hit another station. Undo it: take a new star off
     // again, or give back one it took away (the same toggle once more). Only
     // with the list from just before the toggle to compare against.
-    if (r && was && Array.isArray(was.playlists) && favStep.checkUrl !== "" && !isCliampFav(favStep.checkUrl)) {
+    if (r && was && Array.isArray(was.items) && favStep.checkUrl !== "" && !isCliampFav(favStep.checkUrl)) {
       var before = []
-      for (var w = 0; w < was.playlists.length; w++) {
-        var wid = String(was.playlists[w] && was.playlists[w].id || "")
+      for (var w = 0; w < was.items.length; w++) {
+        var wid = String(was.items[w] && was.items[w].id || "")
         if (wid.indexOf("f:") === 0) before.push(wid.slice(2))
       }
       var lost = before.filter(function(u) { return !root.isCliampFav(u) })
@@ -1912,16 +2336,16 @@ BarWidget {
     var cache = playlistCache
     delete cache["radio"]
     playlistCache = cache
-    if (listsOpen && listsTab === "playlists" && pickedSource === "radio" && !openPlaylist) loadPlaylists()
+    if (listsOpen && listsTab === "playlists" && pickedSource === "radio" && !openPlaylist) loadPlaylists(true)
   }
   Process {
     id: favsProc
-    command: ["cliamp", "remote", "call", "--wait", "provider.playlists", "--params", "{\"provider\":\"radio\",\"offset\":0,\"limit\":1000}"]
+    command: ["cliamp", "remote", "call", "provider.playlists", "--params", "{\"provider\":\"radio\",\"offset\":0,\"limit\":500}"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         var r = root.jobResult(text)
-        if (r && Array.isArray(r.playlists)) root.takeFavsFrom(r.playlists)
+        if (r && Array.isArray(r.items)) root.takeFavsFrom(r.items)
       }
     }
   }
@@ -2037,7 +2461,7 @@ BarWidget {
       return
     }
     importFind.show = show
-    importFind.command = ["cliamp", "remote", "call", "--wait", "provider.search", "--params",
+    importFind.command = ["cliamp", "remote", "call", "provider.search", "--params",
       JSON.stringify({ provider: "podcast", query: show.name, limit: 10 })]
     importFind.running = true
   }
@@ -2052,8 +2476,8 @@ BarWidget {
   function takeImportFind(text) {
     var show = importFind.show
     if (importState !== "running" || !show) return
-    var r = jobResult(String(text || "").trim().split("\n").pop())
-    var list = r && Array.isArray(r.tracks) ? r.tracks : []
+    var r = jobResult(text)
+    var list = r && Array.isArray(r.items) ? r.items : []
     var want = feedKey(show.url), name = show.name.trim().toLowerCase(), feed = "", byName = ""
     for (var i = 0; i < list.length; i++) {
       var path = String(list[i] && list[i].path || "")
@@ -2078,15 +2502,15 @@ BarWidget {
   // Subscribe (a toggle), then read cliamp's list back: its last line.
   function runImportStep(id) {
     importStep.command = ["sh", "-c",
-      'cliamp remote call --wait provider.favorite --params "$1" >/dev/null 2>&1; '
-      + 'cliamp remote call --wait provider.playlists --params "$2"',
+      'cliamp remote call provider.favorite --params "$1" >/dev/null 2>&1; '
+      + 'cliamp remote call provider.playlists --params "$2" | tr -d "\\n"',
       "sh", JSON.stringify({ provider: "podcast", playlist: id }),
-      JSON.stringify({ provider: "podcast", offset: 0, limit: 1000 })]
+      JSON.stringify({ provider: "podcast", offset: 0, limit: 500 })]
     importStep.running = true
   }
   function takeImportStep(text) {
-    var r = jobResult(String(text || "").trim().split("\n").pop())
-    if (r && Array.isArray(r.playlists)) takeSubsFrom(r.playlists)
+    var r = jobResult(text)
+    if (r && Array.isArray(r.items)) takeSubsFrom(r.items)
     var show = importStep.show
     if (!importStep.undo) {
       var after = Object.keys(podcastSubs).length
@@ -2111,7 +2535,7 @@ BarWidget {
     var cache = playlistCache
     delete cache["podcast"]
     playlistCache = cache
-    if (listsOpen && listsTab === "playlists" && pickedSource === "podcast" && !openPlaylist) loadPlaylists()
+    if (listsOpen && listsTab === "playlists" && pickedSource === "podcast" && !openPlaylist) loadPlaylists(true)
     Quickshell.execDetached(["notify-send", "-a", "cliamp", "Podcasts imported", importSummary])
   }
   function cancelImport() {
@@ -2180,7 +2604,7 @@ BarWidget {
       delete cache["podcast"]
       root.playlistCache = cache
       root.loadSubs()
-      if (root.listsOpen && root.listsTab === "playlists" && root.pickedSource === "podcast" && !root.openPlaylist) root.loadPlaylists()
+      if (root.listsOpen && root.listsTab === "playlists" && root.pickedSource === "podcast" && !root.openPlaylist) root.loadPlaylists(true)
     }
   }
 
@@ -2208,7 +2632,7 @@ BarWidget {
       .concat(dropdownKeySections)
   ]
   readonly property var barMouseSection: ({ title: "On the bar", keys: [
-    { pair: [{ k: ["Click"], d: "Open / close" }, { k: ["Right click"], d: "Pause" }] },
+    { pair: [{ k: ["Click"], d: "Open / close" }, { k: ["Right click"], d: "Hide / show text" }] },
     { pair: [{ k: ["Scroll"], d: "Volume" }, { k: ["Mid click"], d: "Next" }] }
   ] })
   // Plain keys only reach the dropdown while it is open and focused. Every
@@ -2221,13 +2645,14 @@ BarWidget {
         { k: ["Shift"], d: "with ← →: next / previous" }
       ] },
       { title: "Browse", keys: [
-        { pair: [{ k: ["/"], d: "Search / close" }, { k: ["O"], d: "Open cliamp" }] },
+        { pair: [{ k: ["/"], d: "Search / focus" }, { k: ["O"], d: "Open cliamp" }] },
         { pair: [{ k: ["A"], d: "Artist" }, { k: ["B"], d: "Album" }] },
-        { pair: [{ k: ["Q"], d: "Queue" }, { k: ["Y"], d: "Playlists" }] },
+        { pair: [{ k: ["Q"], d: "Queue" }, { k: ["Y"], d: "Browse" }] },
         { pair: [{ k: ["F"], d: "Flip cover" }, { k: ["T"], d: "Bar lyrics" }] },
-        { pair: [{ k: ["L"], d: "Lyrics · peek" }, { k: ["C"], d: "Colors" }] },
-        { k: ["Tab"], d: "Source · Shift: back, Ctrl E: edit" },
-        { k: ["1–9"], d: "Source by number · in search: Alt" }
+        { pair: [{ k: ["L"], d: "Lyrics / chapters · peek" }, { k: ["C"], d: "Colors" }] },
+        { k: ["Ctrl", "P"], d: "Switch source · Ctrl E: manage" },
+        { k: ["Tab"], d: "Next source · Shift: back" },
+        { k: ["1–9"], d: "Source by number · typing: Alt" }
       ] },
       { title: "Lists, search & tracklist", keys: [
         { pair: [{ k: ["↑", "↓", "←", "→"], d: "Pick" }, { k: ["Enter"], d: "Open" }] },
@@ -2343,7 +2768,7 @@ BarWidget {
     if (forKey !== lyricsKey()) return
     var d
     try { d = root.cleanJson(JSON.parse(String(raw || ""))) } catch (e) { return }
-    var list = d && d.job && d.job.result ? d.job.result.lyrics : null
+    var list = d ? d.lines : null
     if (!Array.isArray(list)) return
     var out = [], gaps = []
     for (var i = 0; i < list.length && out.length < 1000; i++) {
@@ -2382,6 +2807,84 @@ BarWidget {
     barLineIdx = bar
   }
 
+  function clearChapters() {
+    chapters = []
+    chaptersSource = ""
+    chapterIndex = -1
+    chapterCursor = -1
+  }
+  function chaptersKey() { return podcastFeed + "\u0001" + (podcastGuid || currentPath) }
+  function wantChapters() { if (popupOpen) fetchChapters() }
+
+  function fetchChapters() {
+    if (!hasTrack || playingSource !== "podcast" || !nowFresh) return
+    var key = chaptersKey()
+    if (key === "\u0001" || chaptersFor === key) return
+    chaptersFor = key
+    clearChapters()
+    chaptersProc.requestedFor = key
+    chaptersProc.command = [chaptersScript, podcastFeed, podcastGuid, currentPath, String(Math.round(duration || 0)), title]
+    rerun(chaptersProc)
+  }
+
+  function parseChapters(raw, forKey) {
+    if (forKey !== chaptersKey()) return
+    var d
+    try { d = root.cleanJson(JSON.parse(String(raw || ""))) } catch (e) { return }
+    var list = d && Array.isArray(d.chapters) ? d.chapters : []
+    var out = []
+    for (var i = 0; i < list.length && out.length < 500; i++) {
+      var c = list[i]
+      if (!c || typeof c !== "object") continue
+      var start = Number(c.start)
+      var end = Number(c.end)
+      var ctitle = String(c.title || "").trim().slice(0, 200)
+      if (!isFinite(start) || start < 0 || ctitle === "") continue
+      out.push({
+        start: start,
+        end: isFinite(end) && end > start ? end : start,
+        title: ctitle,
+        img: typeof c.img === "string" && /^https?:\/\//.test(c.img) ? c.img : "",
+        url: typeof c.url === "string" && /^https?:\/\//.test(c.url) ? c.url : ""
+      })
+    }
+    chaptersSource = typeof d.source === "string" ? d.source : ""
+    chapters = out
+    updateChapter()
+  }
+
+  function chapterAt(secs) {
+    var idx = -1
+    for (var i = 0; i < chapters.length; i++) {
+      if (chapters[i].start <= secs + 0.25) idx = i
+      else break
+    }
+    return idx
+  }
+
+  function updateChapter() {
+    if (chapters.length === 0) { chapterIndex = -1; return }
+    chapterIndex = chapterAt(estimatedPosition())
+  }
+
+  function prevChapter() {
+    if (!hasChapters) { if (player) player.previous(); return }
+    var t = estimatedPosition()
+    var i = chapterIndex >= 0 ? chapterIndex : chapterAt(t)
+    if (i < 0) { seekTo(chapters[0].start); return }
+    // More than 3 s into the chapter: restart it; otherwise go to the previous one.
+    if (t - chapters[i].start > 3) seekTo(chapters[i].start)
+    else if (i > 0) seekTo(chapters[i - 1].start)
+    else seekTo(chapters[0].start)
+  }
+
+  function nextChapter() {
+    if (!hasChapters) { if (player) player.next(); return }
+    var i = chapterIndex >= 0 ? chapterIndex : chapterAt(estimatedPosition())
+    if (i + 1 < chapters.length) seekTo(chapters[i + 1].start)
+    else if (player && player.canGoNext) player.next()
+  }
+
   onPopupOpenChanged: {
     popupOpenedAt = popupOpen ? Date.now() : 0
     if (popupOpen) {
@@ -2395,7 +2898,12 @@ BarWidget {
       if (playingSource !== "" && findSource(playingSource) && !isHidden(playingSource)) pickedSource = playingSource
       else if (isHidden(pickedSource)) pickedSource = firstShown()
       wantLyrics()
+      wantChapters()
       loadBack()   // album tracklist: the footer's "Track n of m", and a ready back cover
+      // Silently pre-warm stale caches so Browse and Latest episodes are hot
+      // before the user even switches to them.
+      if (sourcesLoaded) loadPlaylists()
+      if (hasPodcastSubs) ensureLatest()
       if (!openingToSearch) {
         openCheckDue = true
         browseIfIdle()
@@ -2405,6 +2913,7 @@ BarWidget {
       openCheckDue = false
       flipped = false
       lyricsOpen = false
+      chaptersOpen = false
       keysOpen = false
       listsOpen = false
       closeSearch()
@@ -2429,6 +2938,7 @@ BarWidget {
   // no-op once fetched).
   onNowTrackChanged: {
     Qt.callLater(wantLyrics)
+    Qt.callLater(wantChapters)
     // A pick with no cover of its own: don't hold the last one for it.
     if (pendingCoverFlip && nowFresh && artUrl === "") {
       pendingCoverFlip = false
@@ -2438,6 +2948,7 @@ BarWidget {
   // Position is read from cliamp (it isn't streamed), so read it again on
   // play and pause; on play it carries on from where it stopped.
   onIsPlayingChanged: {
+    if (isPlaying) clearError()
     // An episode just ended and the stop is being held: don't roll on.
     if (isPlaying && Date.now() < podStopUntil && player) {
       podStopUntil = 0
@@ -2465,14 +2976,18 @@ BarWidget {
     liveSongPath = currentPath
     lyricsFor = ""
     clearLyrics()
+    chaptersFor = ""
+    clearChapters()
+    chaptersOpen = false
     Qt.callLater(wantLyrics)
+    Qt.callLater(wantChapters)
   }
 
   Process {
     id: lyricsProc
     property bool skip: false
     property string requestedFor: ""
-    command: ["cliamp", "remote", "call", "--wait", "lyrics"]
+    command: ["cliamp", "remote", "call", "lyrics.get"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: if (!lyricsProc.skip) root.parseLyrics(text, lyricsProc.requestedFor)
@@ -2480,11 +2995,26 @@ BarWidget {
     onExited: skip = false
   }
 
+  Process {
+    id: chaptersProc
+    property bool skip: false
+    property string requestedFor: ""
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (!chaptersProc.skip) root.parseChapters(text, chaptersProc.requestedFor)
+    }
+    onExited: skip = false
+  }
+
   Timer {
     interval: 200
     repeat: true
-    running: root.lyrics.length > 0 && (root.popupOpen || (root.barLyrics && root.isPlaying && !root.vertical))
-    onTriggered: root.updateLyric()
+    running: (root.lyrics.length > 0 && (root.popupOpen || (root.barLyrics && root.isPlaying && !root.vertical)))
+      || (root.chapters.length > 0 && root.popupOpen)
+    onTriggered: {
+      if (root.lyrics.length > 0) root.updateLyric()
+      if (root.chapters.length > 0) root.updateChapter()
+    }
   }
   // Bar lyrics follow the song with the dropdown closed too: read the
   // position again now and then, in case it moved in cliamp itself.
@@ -2552,7 +3082,7 @@ BarWidget {
 
   // The rows the search cursor moves over, and whether each is selectable.
   function kbRows() {
-    if (browseAlbum) return browseTracks.map(function(t) { return { kind: "track", item: t } })
+    if (browseAlbum) return browseShown.map(function(t) { return { kind: "track", item: t } })
     if (showRecents) return recentRows
     return browseArtist ? artistRows : searchRows
   }
@@ -2596,14 +3126,16 @@ BarWidget {
     else resultsList.positionViewAtIndex(searchCursor, ListView.Contain)
   }
   onBackCursorChanged: if (backCursor >= 0) trackList.positionViewAtIndex(backCursor, ListView.Contain)
+  onChapterCursorChanged: if (chapterCursor >= 0) chaptersList.positionViewAtIndex(chapterCursor, ListView.Contain)
 
-  // Jump to an absolute point in the song (a clicked lyric line).
+  // Jump to an absolute point in the song (a clicked lyric line or chapter).
   function seekTo(secs) {
     if (!player || !player.canSeek) return
     player.position = secs
     position = secs
     positionAt = Date.now()
     updateLyric()
+    updateChapter()
     refreshSoon.restart()
   }
 
@@ -2624,9 +3156,11 @@ BarWidget {
 
   // Open a sheet from its key; pressed again while open, it closes.
   function pressSheetKey(sheet) {
-    var open = sheet === "keys" ? keysOpen : lyricsOpen
+    var open = sheet === "keys" ? keysOpen : sheet === "chapters" ? chaptersOpen : lyricsOpen
     if (sheet === "lyrics" && !open && lyrics.length === 0) return
+    if (sheet === "chapters" && !open && chapters.length === 0) return
     if (sheet === "keys") keysOpen = !open
+    else if (sheet === "chapters") chaptersOpen = !open
     else lyricsOpen = !open
     sheetPeekAt = open ? 0 : Date.now()
     sheetPeekSheet = open ? "" : sheet
@@ -2637,7 +3171,7 @@ BarWidget {
   function isPeekKey(e) {
     if (sheetPeekSheet === "keys")
       return e.key === Qt.Key_Question || e.key === Qt.Key_Slash || e.text === "?" || e.text === "/"
-    return sheetPeekSheet === "lyrics" && e.key === Qt.Key_L
+    return (sheetPeekSheet === "lyrics" || sheetPeekSheet === "chapters") && e.key === Qt.Key_L
   }
 
   // A held key auto-repeats (here from 250 ms, sooner than keysPeekMs) as
@@ -2658,6 +3192,7 @@ BarWidget {
       if (root.sheetPeekAt === 0) return
       if (root.peekReleasedAt - root.sheetPeekAt >= root.keysPeekMs) {
         if (root.sheetPeekSheet === "keys") root.keysOpen = false
+        else if (root.sheetPeekSheet === "chapters") root.chaptersOpen = false
         else root.lyricsOpen = false
       }
       root.sheetPeekAt = 0
@@ -2675,35 +3210,49 @@ BarWidget {
     // and the key is still held.
     if (peekReleaseCheck.running && isPeekKey(e)) { peekReleaseCheck.stop(); return }
 
-    // Editing the sources: arrows or Tab move over them, Space or Enter
-    // hides or shows the one picked, Shift + arrows move it, Esc is done.
-    if (sourcesEditing) {
-      var count = sources.length
-      var arrow = k === Qt.Key_Right || k === Qt.Key_Down ? 1 : k === Qt.Key_Left || k === Qt.Key_Up ? -1 : 0
-      if (k === Qt.Key_Escape || (ctrl && k === Qt.Key_E)) { if (!e.isAutoRepeat) doneEditingSources() }
-      else if (count === 0) return
-      else if (shift && arrow !== 0) { if (sourceEditCursor >= 0) moveSource(sourceEditCursor, sourceEditCursor + arrow) }
-      else if (k === Qt.Key_Right || k === Qt.Key_Down || (k === Qt.Key_Tab && !shift)) sourceEditCursor = (sourceEditCursor + 1) % count
-      else if (k === Qt.Key_Left || k === Qt.Key_Up || k === Qt.Key_Backtab || k === Qt.Key_Tab)
-        sourceEditCursor = (Math.max(sourceEditCursor, 0) - 1 + count) % count
-      else if ((k === Qt.Key_Space || k === Qt.Key_Return || k === Qt.Key_Enter) && sourceEditCursor >= 0 && sourceEditCursor < count) {
-        if (!e.isAutoRepeat) toggleHidden(sources[sourceEditCursor].key)
+    // Source switcher popover & inline source manager.
+    if (sourcePopoverOpen) {
+      if (sourcesEditing) {
+        var count = sources.length
+        var arrow = k === Qt.Key_Down || k === Qt.Key_Right ? 1 : k === Qt.Key_Up || k === Qt.Key_Left ? -1 : 0
+        if (k === Qt.Key_Escape || (ctrl && k === Qt.Key_E)) { if (!e.isAutoRepeat) doneEditingSources() }
+        else if (count === 0) return
+        else if (shift && arrow !== 0) { if (sourceEditCursor >= 0) moveSource(sourceEditCursor, sourceEditCursor + arrow) }
+        else if (k === Qt.Key_Down || k === Qt.Key_Right || (k === Qt.Key_Tab && !shift)) sourceEditCursor = (sourceEditCursor + 1) % count
+        else if (k === Qt.Key_Up || k === Qt.Key_Left || k === Qt.Key_Backtab || k === Qt.Key_Tab)
+          sourceEditCursor = (Math.max(sourceEditCursor, 0) - 1 + count) % count
+        else if ((k === Qt.Key_Space || k === Qt.Key_Return || k === Qt.Key_Enter) && sourceEditCursor >= 0 && sourceEditCursor < count) {
+          if (!e.isAutoRepeat) toggleHidden(sources[sourceEditCursor].key)
+        }
+        return
+      }
+      var scount = shownSources.length
+      if (k === Qt.Key_Escape || (ctrl && k === Qt.Key_P)) { if (!e.isAutoRepeat) closeSourcePopover() }
+      else if (ctrl && k === Qt.Key_E) { if (!e.isAutoRepeat) openSourcePopover(true) }
+      else if (k >= Qt.Key_1 && k <= Qt.Key_9 && !ctrl && !shift) { if (!e.isAutoRepeat) pickSourceNumber(k - Qt.Key_0) }
+      else if (scount === 0) return
+      else if (k === Qt.Key_Down || (k === Qt.Key_Tab && !shift)) sourcePopoverCursor = (sourcePopoverCursor + 1) % scount
+      else if (k === Qt.Key_Up || k === Qt.Key_Backtab || k === Qt.Key_Tab)
+        sourcePopoverCursor = (Math.max(sourcePopoverCursor, 0) - 1 + scount) % scount
+      else if ((k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) && sourcePopoverCursor >= 0 && sourcePopoverCursor < scount) {
+        if (!e.isAutoRepeat) {
+          pickedSource = shownSources[sourcePopoverCursor].key
+          closeSourcePopover()
+        }
       }
       return
     }
-    if (ctrl && k === Qt.Key_E && (searchOpen || (listsOpen && listsTab === "playlists"))) { if (!e.isAutoRepeat) editSources(); return }
+    if (ctrl && k === Qt.Key_P) { if (!e.isAutoRepeat) openSourcePopover(false); return }
+    if (ctrl && k === Qt.Key_E && listsOpen && listsTab === "playlists") { if (!e.isAutoRepeat) openSourcePopover(true); return }
 
     if (k === Qt.Key_Escape) {
       if (keysOpen) keysOpen = false
-      else if (listsOpen) {
-        if (listsTab === "playlists" && openPlaylist) openPlaylist = null
-        else listsOpen = false
-      }
       else if (lyricsOpen) lyricsOpen = false
+      else if (chaptersOpen) chaptersOpen = false
       else if (flipped) flipped = false
       else {
         goBack()
-        if (searchOpen && !browseAlbum && !browseArtist && searchCursor < 0) searchField.forceActiveFocus()
+        if (searchMode && !browseAlbum && !browseArtist && searchCursor < 0) searchField.forceActiveFocus()
       }
       return
     }
@@ -2711,37 +3260,71 @@ BarWidget {
     // Ctrl+S: subscribe to the podcast that's open or picked, or star the
     // picked station in the Stations tab, or the one playing.
     if (ctrl && k === Qt.Key_S) {
-      var row = listsOpen && listsTab === "playlists" && !openPlaylist && listCursor >= 0 ? playlists[listCursor] : null
+      var row = listsOpen && listsTab === "playlists" && !openPlaylist && !searchMode && listCursor >= 0 ? visiblePlaylists[listCursor] : null
       if (openShowFeed !== "") { if (!e.isAutoRepeat) toggleSubscribe(openShowFeed); return }
-      var sr = searchOpen && !browseAlbum && !browseArtist && searchCursor >= 0 ? searchRows[searchCursor] : null
-      if (sr && sr.kind === "song" && sr.item && sr.item.realtime) { if (!e.isAutoRepeat) toggleSearchStation(sr.item); return }
+      var sr = searchMode && !browseAlbum && !browseArtist && searchCursor >= 0 ? searchRows[searchCursor] : null
+      if (sr && sr.kind === "song" && sr.item && sr.item.live) { if (!e.isAutoRepeat) toggleSearchStation(sr.item); return }
       if (row && row.provider === "radio" && row.fav !== undefined) { if (!e.isAutoRepeat) toggleStation(row); return }
-      if (!searchOpen && !listsOpen && canFavPlaying) { if (!e.isAutoRepeat) toggleStation(); return }
+      if (!listsOpen && canFavPlaying) { if (!e.isAutoRepeat) toggleStation(); return }
       return   // nothing to save here: not shuffle
     }
 
     // ? taps the sheet open and shut. Held past keysPeekMs, it is a peek:
     // the sheet closes again when ? is let go (see handleKeyRelease). Key
     // repeat while held is ignored.
-    if (!searchOpen && (k === Qt.Key_Question || e.text === "?")) {
+    if (!searchMode && (k === Qt.Key_Question || e.text === "?")) {
       if (e.isAutoRepeat) return
       pressSheetKey("keys")
       return
     }
 
-    // 1-9: the source in that place on the wheel. In search a digit is
-    // part of the query, so there it takes Alt (which works everywhere).
-    if (k >= Qt.Key_1 && k <= Qt.Key_9 && !ctrl && !shift && (alt || listsOpen || !searchOpen)) {
+    // 1-9: jump directly to source N (Alt+1-9 when typing in the omnibar).
+    if (k >= Qt.Key_1 && k <= Qt.Key_9 && !ctrl && !shift && (alt || !searchMode)) {
       if (!e.isAutoRepeat) pickSourceNumber(k - Qt.Key_0)
       return
     }
 
-    // In the queue & playlists sheet the arrows pick rows instead of
+    // Unified browse/search results navigation when searchMode is active.
+    if (searchMode) {
+      if (k === Qt.Key_Tab || k === Qt.Key_Backtab) {
+        if (!e.isAutoRepeat) cycleSource(shownSources, pickedSource, k === Qt.Key_Backtab || shift ? -1 : 1)
+        return
+      }
+      if ((k === Qt.Key_F && ctrl) || (k === Qt.Key_Slash && !ctrl)) {
+        searchCursor = -1
+        var targetField = browseIsPodcast ? browseEpSearchField : searchField
+        targetField.forceActiveFocus()
+        targetField.selectAll()
+        return
+      }
+      if (k === Qt.Key_Down) searchCursor = stepSearchCursor(1)
+      else if (k === Qt.Key_Up) {
+        searchCursor = stepSearchCursor(-1)
+        if (searchCursor < 0) (browseIsPodcast ? browseEpSearchField : searchField).forceActiveFocus()
+      }
+      else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+        if (e.isAutoRepeat) return
+        if (shift) queueSearchRow(searchCursor)
+        else activateSearchRow(searchCursor)
+      }
+      else if (k === Qt.Key_Backspace || (e.text && e.text.length === 1 && e.text >= " " && !ctrl)) {
+        // Typing goes straight back to the active search bar.
+        searchCursor = -1
+        var f = browseIsPodcast ? browseEpSearchField : searchField
+        f.forceActiveFocus()
+        if (k === Qt.Key_Backspace) f.remove(f.cursorPosition - 1, f.cursorPosition)
+        else f.insert(f.cursorPosition, e.text)
+      }
+      else e.accepted = false
+      return
+    }
+
+    // In the queue & browse library sheet the arrows pick rows instead of
     // changing the volume; keys not handled here still work as usual.
     if (listsOpen) {
       var rows = activeListLength()
       var inQueue = listsTab === "queue"
-      // Tab goes from the queue to the library, then through the sources.
+      // Tab goes from the queue to browse, then through the sources.
       if (k === Qt.Key_Tab || k === Qt.Key_Backtab) {
         if (e.isAutoRepeat) return
         if (inQueue) listsTab = "playlists"
@@ -2751,67 +3334,89 @@ BarWidget {
       if (k === Qt.Key_Up || k === Qt.Key_Down) {
         var step = k === Qt.Key_Down ? 1 : -1
         if (shift && inQueue) { if (listCursor >= 0) moveQueueRow(listCursor, step); return }
+        if (step < 0 && !inQueue && listCursor <= 0) {
+          if (!openPlaylist) {
+            listCursor = -1
+            searchField.forceActiveFocus()
+            return
+          }
+          if (showOpen) {
+            listCursor = -1
+            epSearchField.forceActiveFocus()
+            return
+          }
+        }
         if (rows === 0) return
-        var head = !inQueue && !openPlaylist ? podHead : 0
+        var head = !inQueue && !openPlaylist && !podLatestView && filterQuery === "" ? podHead : 0
         if (listCursor < 0) listCursor = inQueue ? Math.max(0, Math.min(rows - 1, currentQueueRow())) : 0
         else if (head > 0 && (listCursor < head || (listCursor === head && step < 0))) listCursor = stepPodHead(listCursor, step, rows)
         else listCursor = Math.max(0, Math.min(rows - 1, listCursor + step))
         return
       }
       // Along a row of the podcast grid.
-      if ((k === Qt.Key_Left || k === Qt.Key_Right) && !shift && !inQueue && !openPlaylist
+      if ((k === Qt.Key_Left || k === Qt.Key_Right) && !shift && !inQueue && !openPlaylist && !podLatestView && filterQuery === ""
           && listCursor >= podGridStart && listCursor < podHead) {
         listCursor = Math.max(podGridStart, Math.min(podHead - 1, listCursor + (k === Qt.Key_Right ? 1 : -1)))
         return
       }
       if (k === Qt.Key_Return || k === Qt.Key_Enter) {
         if (e.isAutoRepeat) return
-        // Shift+Enter on a playlist's track: to the queue instead.
+        // Shift+Enter on a playlist's track or latest episode: to the queue instead.
         if (!shift) activateListRow(listCursor)
         else if (!inQueue && openPlaylist && listCursor >= 0 && listCursor < plShown.length) addToQueue(plShown[listCursor])
+        else if (podLatestView && listCursor >= 1 && listCursor - 1 < latestShown.length) addToQueue(latestShown[listCursor - 1])
         return
       }
       if (inQueue && k === Qt.Key_Delete) { if (listCursor >= 0 && !e.isAutoRepeat) removeQueueRow(listCursor); return }
-      if (k === Qt.Key_Backspace && !inQueue && openPlaylist) { openPlaylist = null; return }
+      if (k === Qt.Key_Backspace && !inQueue) {
+        if (openPlaylist) { openPlaylist = null; return }
+        if (podShowsOpen) { podShowsOpen = false; return }
+      }
       // M: the picked episode played or not; Shift+M: it and all older ones played.
-      if (k === Qt.Key_M && !ctrl && showOpen && !inQueue) {
-        if (!e.isAutoRepeat && listCursor >= 0 && listCursor < plShown.length) {
-          if (shift || e.text === "M") markOlderPlayed(plShown[listCursor])
-          else toggleEpisode(plShown[listCursor])
+      if (k === Qt.Key_M && !ctrl && !inQueue && (showOpen || podLatestView)) {
+        var ep = showOpen && listCursor >= 0 && listCursor < plShown.length ? plShown[listCursor]
+          : podLatestView && listCursor >= 1 && listCursor - 1 < latestShown.length ? latestShown[listCursor - 1] : null
+        if (!e.isAutoRepeat && ep) {
+          if (shift || e.text === "M") markOlderPlayed(ep)
+          else toggleEpisode(ep)
         }
         return
       }
       // Ctrl+O in the Shows tab: import an OPML export.
       if (ctrl && k === Qt.Key_O && !inQueue && pickedSource === "podcast") { if (!e.isAutoRepeat) startImport(); return }
+      // / or Ctrl+F in browse focuses the omnibar (or episode search inside a show).
+      if (!inQueue && ((k === Qt.Key_Slash && !ctrl) || (k === Qt.Key_F && ctrl))) {
+        if (!openPlaylist) {
+          listCursor = -1
+          searchField.forceActiveFocus()
+          searchField.selectAll()
+          return
+        }
+        if (showOpen) {
+          listCursor = -1
+          epSearchField.forceActiveFocus()
+          epSearchField.selectAll()
+          return
+        }
+      }
     }
 
-    if (searchOpen) {
-      if (e.text === "/" && !ctrl && searchField.text === "") { closeSearch(); return }
-      if (k === Qt.Key_Tab || k === Qt.Key_Backtab) {
-        if (!e.isAutoRepeat) cycleSource(searchSources, searchSource, k === Qt.Key_Backtab || shift ? -1 : 1)
+    if (chaptersOpen && chapters.length > 0) {
+      if (k === Qt.Key_Up || k === Qt.Key_Down) {
+        var cstart = chapterCursor >= 0 ? chapterCursor : Math.max(0, chapterIndex)
+        chapterCursor = chapterCursor < 0 ? cstart
+          : Math.max(0, Math.min(chapters.length - 1, cstart + (k === Qt.Key_Down ? 1 : -1)))
         return
       }
-      // Del drops the picked recent search.
-      if (k === Qt.Key_Delete && showRecents && searchCursor >= 0) { forgetSearch(searchCursor); return }
-      if (k === Qt.Key_Down) searchCursor = stepSearchCursor(1)
-      else if (k === Qt.Key_Up) {
-        searchCursor = stepSearchCursor(-1)
-        if (searchCursor < 0) searchField.forceActiveFocus()
-      }
-      else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
+      if (k === Qt.Key_Return || k === Qt.Key_Enter) {
         if (e.isAutoRepeat) return
-        if (shift) queueSearchRow(searchCursor)
-        else activateSearchRow(searchCursor)
+        var pick = chapterCursor >= 0 ? chapterCursor : chapterIndex
+        if (pick >= 0 && pick < chapters.length) {
+          seekTo(chapters[pick].start)
+          chaptersOpen = false
+        }
+        return
       }
-      else if (k === Qt.Key_Backspace || (e.text && e.text.length === 1 && e.text >= " " && !ctrl)) {
-        // Typing goes back to the box.
-        searchCursor = -1
-        searchField.forceActiveFocus()
-        if (k === Qt.Key_Backspace) searchField.remove(searchField.cursorPosition - 1, searchField.cursorPosition)
-        else searchField.insert(searchField.cursorPosition, e.text)
-      }
-      else e.accepted = false
-      return
     }
 
     if (flipped && backState === "ready") {
@@ -2850,10 +3455,10 @@ BarWidget {
     if (e.isAutoRepeat && once.indexOf(k) !== -1) return
 
     if (k === Qt.Key_Space) { if (player && player.canTogglePlaying) player.togglePlaying() }
-    else if (k === Qt.Key_Left) { if (shift) { if (player) player.previous() } else seekBy(-5) }
-    else if (k === Qt.Key_Right) { if (shift) { if (player) player.next() } else seekBy(5) }
-    else if (k === Qt.Key_N) { if (player) player.next() }
-    else if (k === Qt.Key_P) { if (player) player.previous() }
+    else if (k === Qt.Key_Left) { if (shift) { if (hasChapters) prevChapter(); else if (player) player.previous() } else seekBy(-5) }
+    else if (k === Qt.Key_Right) { if (shift) { if (hasChapters) nextChapter(); else if (player) player.next() } else seekBy(5) }
+    else if (k === Qt.Key_N) { if (hasChapters) nextChapter(); else if (player) player.next() }
+    else if (k === Qt.Key_P) { if (hasChapters) prevChapter(); else if (player) player.previous() }
     else if (k === Qt.Key_Up) setVolumePct(Math.round(volumePct) + 5)
     else if (k === Qt.Key_Down) setVolumePct(Math.round(volumePct) - 5)
     else if (k === Qt.Key_S) toggleShuffle()
@@ -2863,7 +3468,7 @@ BarWidget {
     else if (k === Qt.Key_Slash) openSearch()
     else if (k === Qt.Key_A) { if (artistBrowsable) searchArtist(primaryArtist(artist)) }
     else if (k === Qt.Key_B) searchAlbum()
-    else if (k === Qt.Key_L) pressSheetKey("lyrics")
+    else if (k === Qt.Key_L) pressSheetKey(hasChapters ? "chapters" : "lyrics")
     else if (k === Qt.Key_Q) openLists("queue")
     else if (k === Qt.Key_Y) openLists("playlists")
     else if (k === Qt.Key_O) openCliamp()
@@ -2882,7 +3487,7 @@ BarWidget {
     if (!album) { backState = "error"; return }
     backState = "loading"
     albumSearch.forKey = albumKey
-    albumSearch.command = ["cliamp", "remote", "call", "--wait", "provider.search", "--params",
+    albumSearch.command = ["cliamp", "remote", "call", "provider.search", "--params",
       JSON.stringify({ provider: "spotify", query: (album + " " + artist).slice(0, 200), limit: 10 })]
     rerun(albumSearch)
   }
@@ -2899,17 +3504,33 @@ BarWidget {
     proc.running = true
   }
 
+  // A call's result. cliamp prints it as it is, and nothing (its error goes
+  // to stderr) when the call fails. bin/cliamp-call prints a long list a
+  // page a line: the pages are put back together into one list.
   function jobResult(raw) {
-    try {
-      var d = root.cleanJson(JSON.parse(String(raw || "")))
-      return d && d.job && d.job.state === "succeeded" ? d.job.result : null
-    } catch (e) { return null }
+    var text = String(raw || "").trim()
+    if (text === "") return null
+    var pages = []
+    try { pages.push(JSON.parse(text)) } catch (e) {
+      var lines = text.split("\n")
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].trim() === "") continue
+        try { pages.push(JSON.parse(lines[i])) } catch (e2) { break }
+      }
+    }
+    var r = pages.length > 0 ? pages[0] : null
+    if (!r || typeof r !== "object" || Array.isArray(r)) return null
+    for (var p = 1; p < pages.length; p++) {
+      if (!Array.isArray(r.items) || !pages[p] || !Array.isArray(pages[p].items)) break
+      r.items = r.items.concat(pages[p].items)
+    }
+    return root.cleanJson(r)
   }
 
   function pickAlbum(raw) {
     if (albumSearch.forKey !== albumKey) return
     var r = jobResult(raw)
-    var list = r && Array.isArray(r.tracks) ? r.tracks : []
+    var list = r && Array.isArray(r.items) ? r.items : []
     var want = album.toLowerCase(), byName = ""
     for (var i = 0; i < list.length; i++) {
       var t = list[i], meta = t && t.provider_meta
@@ -2930,7 +3551,7 @@ BarWidget {
     backAlbumId = id
     backProvider = provider
     albumFetch.forKey = albumKey
-    albumFetch.command = ["cliamp", "remote", "call", "--wait", "provider.album_tracks", "--params",
+    albumFetch.command = ["cliamp", "remote", "call", "provider.album_tracks", "--params",
       JSON.stringify({ provider: provider, album: id, limit: 100 })]
     rerun(albumFetch)
   }
@@ -2957,9 +3578,10 @@ BarWidget {
       album_art_url: typeof t.album_art_url === "string" ? t.album_art_url.slice(0, 512) : "",
       year: Number(t.year) || 0,
       track_number: Number(t.track_number) || 0,
-      duration_secs: Number(t.duration_secs) || 0,
+      // (duration_secs and realtime: what older caches have)
+      duration: Number(t.duration) || Number(t.duration_secs) || 0,
       stream: t.stream === true,
-      realtime: t.realtime === true
+      live: t.live === true || t.realtime === true
     }
     if (meta) out.provider_meta = meta
     return out
@@ -2979,7 +3601,7 @@ BarWidget {
   function takeAlbum(raw) {
     if (albumFetch.forKey !== albumKey) return
     var r = jobResult(raw)
-    var list = r && Array.isArray(r.tracks) ? r.tracks : []
+    var list = r && Array.isArray(r.items) ? r.items : []
     var out = []
     for (var i = 0; i < list.length && out.length < 100; i++) {
       var t = cleanTrack(list[i])
@@ -2998,10 +3620,11 @@ BarWidget {
   //    was playing carries on after it;
   //  - adding to the queue never changes what's playing.
   //
-  // What cliamp gives to build them with: track.play appends a track to the
-  // end of its list and plays it there (so picks pile up, and the list ends
-  // after them); track.queue appends it marked to play next (queue_position,
-  // in the order added), and after those cliamp goes back to where it was.
+  // What cliamp gives to build them with: queue.add with play appends a
+  // track to the end of its list and plays it there (so picks pile up, and
+  // the list ends after them); with next it appends it marked to play next
+  // (play_next, in the order added), and after those cliamp goes back to
+  // where it was.
   // So a song played on its own is queued in front and skipped to. Songs
   // queued here are tagged, and taken out of the list once they've played;
   // cliamp would keep them at the end, where they'd come round again.
@@ -3016,16 +3639,11 @@ BarWidget {
   }
   function answerQueueAsks(raw) {
     var q = null
-    try {
-      var d = cleanJson(JSON.parse(String(raw || "")))
-      var r = d && d.job && d.job.state === "succeeded" ? d.job.result : null
-      if (r && Array.isArray(r.tracks)) {
-        // cliamp leaves out an index of 0.
-        var idx = Number(r.index)
-        q = { tracks: r.tracks, index: r.tracks.length === 0 ? -1 : (isFinite(idx) ? idx : 0),
-              rev: Number(d.job.snapshot && d.job.snapshot.playlist_revision) }
-      }
-    } catch (e) {}
+    var r = jobResult(raw)
+    if (r && Array.isArray(r.items)) {
+      var idx = Number(r.index)
+      q = { tracks: r.items, index: r.items.length === 0 ? -1 : (isFinite(idx) ? idx : 0), rev: Number(r.revision) }
+    }
     var asks = queueAsks
     queueAsks = []
     // An ask left over from a request that never came back is dropped: its
@@ -3034,17 +3652,29 @@ BarWidget {
   }
   Process {
     id: queueAsk
-    command: ["cliamp", "remote", "call", "--wait", "queue.list", "--params", "{\"offset\":0,\"limit\":5000}"]
+    command: [root.callScript, "--pages", "5000", "queue.list"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.answerQueueAsks(text) }
   }
 
   // Run cliamp operations ([name, params]) one after another, stopping at
-  // the first that fails.
+  // the first that fails. An operation may carry other params to try when
+  // its own fail ([name, params, otherwise]).
   function runOps(ops) {
     var args = ["sh", "-c",
-      'while [ $# -ge 2 ]; do cliamp remote call --wait "$1" --params "$2" >/dev/null 2>&1 || exit 1; shift 2; done', "sh"]
-    for (var i = 0; i < ops.length; i++) args.push(ops[i][0], JSON.stringify(ops[i][1] || {}))
+      'while [ $# -ge 3 ]; do cliamp remote call "$1" --params "$2" >/dev/null 2>&1'
+      + ' || { [ -n "$3" ] && cliamp remote call "$1" --params "$3" >/dev/null 2>&1; } || exit 1; shift 3; done', "sh"]
+    for (var i = 0; i < ops.length; i++)
+      args.push(ops[i][0], JSON.stringify(ops[i][1] || {}), ops[i][2] ? JSON.stringify(ops[i][2]) : "")
     Quickshell.execDetached(args)
+  }
+  // Load a playlist or an album as the queue and play it from track `at`;
+  // from its first track if the list cliamp loads is shorter than the one
+  // shown (it changed in between).
+  function loadOp(what, at) {
+    var from = {}
+    for (var k in what) from[k] = what[k]
+    from.index = Math.max(0, at)
+    return ["queue.load", from, what]
   }
   function afterPlay() {
     refreshSoon.restart()
@@ -3055,7 +3685,7 @@ BarWidget {
   // A track as cliamp takes it back: without its place in the list.
   function bareTrack(t) {
     var o = {}
-    for (var k in t) if (k !== "index" && k !== "queue_position") o[k] = t[k]
+    for (var k in t) if (k !== "index" && k !== "play_next") o[k] = t[k]
     return o
   }
   // The mark on songs queued here, kept in the track's own details.
@@ -3075,14 +3705,14 @@ BarWidget {
     var out = []
     if (q) for (var i = 0; i < q.tracks.length; i++) {
       var t = q.tracks[i]
-      if (t && t.queue_position > 0) out.push({ at: i, track: t })
+      if (t && t.play_next > 0) out.push({ at: i, track: t })
     }
-    out.sort(function(a, b) { return a.track.queue_position - b.track.queue_position })
+    out.sort(function(a, b) { return a.track.play_next - b.track.play_next })
     return out
   }
   // Queue them again, after something replaced the list.
   function requeueOps(pending) {
-    return pending.map(function(p) { return ["track.queue", { track: root.bareTrack(p.track) }] })
+    return pending.map(function(p) { return ["queue.add", { tracks: [root.bareTrack(p.track)], next: true }] })
   }
   // Take tracks out of the list, last first so the places hold. Only if the
   // list is still the one that was read: two bars on two monitors must not
@@ -3104,8 +3734,8 @@ BarWidget {
   }
 
   // Play track `index` of an album as the album: the album replaces the
-  // queue (cliamp loads it and starts at its first track), then playback
-  // jumps to the chosen track, so skipping carries on through the album.
+  // queue and plays from the chosen track, so skipping carries on through
+  // the album.
   // When the queue already is this album, the track is just jumped to.
   // A podcast episode plays on its own: running on into the show's older
   // episodes isn't wanted.
@@ -3115,7 +3745,7 @@ BarWidget {
     if (!asAlbum) { playOnly(t); return }
     withQueue(function(q) {
       if (root.queueHoldsAlbum(q, tracks, index, t)) root.runOps([["queue.play", { index: index }]])
-      else root.runOps([["provider.load_album", { provider: provider, album: albumId }], ["queue.play", { index: index }]]
+      else root.runOps([root.loadOp({ provider: provider, album: albumId }, index)]
         .concat(root.requeueOps(root.pendingOf(q))))
       root.afterPlay()
     })
@@ -3129,7 +3759,7 @@ BarWidget {
   function playOnly(t) {
     if (!t) return
     withQueue(function(q) {
-      root.runOps([["queue.clear", {}], ["track.play", { track: t }]].concat(root.requeueOps(root.pendingOf(q))))
+      root.runOps([["queue.clear", {}], ["queue.add", { tracks: [t], play: true }]].concat(root.requeueOps(root.pendingOf(q))))
       root.afterPlay()
     })
   }
@@ -3142,14 +3772,14 @@ BarWidget {
     withQueue(function(q) {
       if (!q || q.tracks.length === 0) {
         // Nothing loaded: the song is the queue.
-        root.runOps([["queue.clear", {}], ["track.play", { track: t }]])
+        root.runOps([["queue.clear", {}], ["queue.add", { tracks: [t], play: true }]])
       } else {
         // The songs already waiting step out and line up again behind it.
         var pending = root.pendingOf(q)
         root.runOps(root.removeOps(pending.map(function(p) { return p.at }), q.rev)
-          .concat([["track.queue", { track: root.taggedTrack(t) }]])
+          .concat([["queue.add", { tracks: [root.taggedTrack(t)], next: true }]])
           .concat(root.requeueOps(pending))
-          .concat([["next", {}]]))
+          .concat([["player.next", {}]]))
       }
       root.afterPlay()
     })
@@ -3159,13 +3789,13 @@ BarWidget {
   // the order added, when there are several), then carries on where it was.
   // Stations and episodes are played, not queued.
   function queueable(t) {
-    return !!t && typeof t.path === "string" && t.path !== "" && !t.realtime && !t.stream && episodeKey(t) === ""
+    return !!t && typeof t.path === "string" && t.path !== "" && !t.live && !t.stream && episodeKey(t) === ""
   }
   property string queuedPath: ""   // the track just added: its row shows a check for a moment
   Timer { id: queuedFade; interval: 1800; onTriggered: root.queuedPath = "" }
   function addToQueue(t) {
     if (!queueable(t)) return
-    runOps([["track.queue", { track: taggedTrack(t) }]])
+    runOps([["queue.add", { tracks: [taggedTrack(t)], next: true }]])
     queuedPath = t.path
     queuedFade.restart()
     queueRefreshSoon.restart()
@@ -3179,7 +3809,7 @@ BarWidget {
       var played = []
       for (var i = 0; i < q.tracks.length; i++) {
         var t = q.tracks[i]
-        if (root.queuedHere(t) && !(t.queue_position > 0) && i !== q.index) played.push(i)
+        if (root.queuedHere(t) && !(t.play_next > 0) && i !== q.index) played.push(i)
       }
       if (played.length === 0) return
       root.runOps(root.removeOps(played, q.rev))
@@ -3212,7 +3842,11 @@ BarWidget {
   // results are stations, which play at once; podcast results are shows,
   // which open to their episodes. Artist pages are Spotify's.
 
-  property bool searchOpen: false
+  // Unified search mode: active whenever the omnibar has a query on a
+  // searchable source, or an album/artist page is open.
+  readonly property bool searchMode: listsOpen && listsTab === "playlists"
+    && (!!browseAlbum || !!browseArtist || (currentSourceSearchable && searchQuery.trim() !== ""))
+  readonly property bool searchOpen: searchMode
   property string searchQuery: ""
   property var searchSongs: []
   property var searchAlbums: []
@@ -3236,8 +3870,9 @@ BarWidget {
   readonly property int recentMax: 8
   property var recentSearches: []   // every source's, newest first
   readonly property var shownRecents: recentSearches.filter(function(r) { return r.s === root.searchSource }).slice(0, recentMax)
-  readonly property bool showRecents: searchOpen && !browseAlbum && !browseArtist
-    && searchQuery.trim() === "" && shownRecents.length > 0
+  readonly property bool showRecents: listsOpen && listsTab === "playlists" && !openPlaylist
+    && !browseAlbum && !browseArtist && currentSourceSearchable
+    && searchQuery.trim() === "" && searchField.activeFocus && shownRecents.length > 0
   readonly property var recentRows: shownRecents.map(function(r) { return { kind: "recent", item: r.q } })
 
   FileView {
@@ -3321,7 +3956,7 @@ BarWidget {
       for (var a = 0; a < searchArtists.length; a++) rows.push({ kind: "artist", item: searchArtists[a] })
     }
     if (searchSongs.length > 0) {
-      rows.push({ kind: "header", label: searchSongs[0].realtime ? "Stations" : searchSource === "podcast" ? "Episodes" : "Songs" })
+      rows.push({ kind: "header", label: searchSongs[0].live ? "Stations" : searchSource === "podcast" ? "Episodes" : "Songs" })
       for (var i = 0; i < searchSongs.length; i++) rows.push({ kind: "song", item: searchSongs[i] })
     }
     if (searchAlbums.length > 0) {
@@ -3331,8 +3966,9 @@ BarWidget {
     return rows
   }
 
-  // Each source's wording in the search box and under it.
-  readonly property string searchPlaceholder: searchSource === "spotify" ? "Search Spotify"
+  // Each source's wording in the omnibar and under it.
+  readonly property string searchPlaceholder: !currentSourceSearchable ? "Filter " + sourceName(pickedSource)
+    : searchSource === "spotify" ? "Search Spotify"
     : searchSource === "radio" ? "Search radio stations"
     : searchSource === "podcast" ? "Search podcasts"
     : searchSource === "local" ? "Search your music"
@@ -3353,6 +3989,7 @@ BarWidget {
   function finishSearch() {
     rememberSearch(searchQuery)
     closeSearch()
+    listsOpen = false
     escCatcher.forceActiveFocus()
     // The next cover change comes from this pick: flip to it.
     pendingCoverFlip = true
@@ -3439,26 +4076,69 @@ BarWidget {
 
   function openSearch() {
     lyricsOpen = false
+    chaptersOpen = false
     keysOpen = false
-    listsOpen = false
     flipped = false
-    // Start empty, so the recent searches show (the last query is the first
-    // of them). Artist and album lookups fill the box right after this.
+    closeSourcePopover()
+    openPlaylist = null
+    browseAlbum = null
+    browseArtist = null
+    listsTab = "playlists"
+    listsOpen = true
     searchField.text = ""
-    searchOpen = true
+    Qt.callLater(function() {
+      searchField.forceActiveFocus()
+      searchField.selectAll()
+    })
   }
   function closeSearch() {
-    searchOpen = false
+    if (searchField.text !== "") searchField.text = ""
+    searchQuery = ""
+    searchSongs = []
+    searchAlbums = []
+    searchArtists = []
+    searchState = "idle"
+    searchCursor = -1
     pendingAlbumOpen = false
     browseAlbum = null
     browseArtist = null
   }
-  // Esc: out of an album, then an artist, then search, then the dropdown.
+  // Esc: out of an album, then an artist, then clear query, then close sheet, then dropdown.
   function goBack() {
-    // The cursor belonged to the page being left.
-    if (browseAlbum) { browseAlbum = null; searchCursor = -1 }
+    if (sourcePopoverOpen) {
+      if (sourcesEditing) { sourcesEditing = false; return }
+      closeSourcePopover()
+      return
+    }
+    if (browseAlbum) {
+      if (browseIsPodcast && browseEpSearchText !== "") {
+        browseEpSearchText = ""
+        browseEpSearchField.text = ""
+        searchCursor = -1
+        return
+      }
+      browseAlbum = null; searchCursor = -1
+    }
     else if (browseArtist) { browseArtist = null; searchCursor = -1 }
-    else if (searchOpen) closeSearch()
+    else if (listsOpen && listsTab === "playlists" && searchQuery.trim() !== "") {
+      closeSearch()
+      escCatcher.forceActiveFocus()
+    }
+    else if (listsOpen && listsTab === "playlists" && openPlaylist) {
+      if (showOpen && epSearchText !== "") {
+        epSearchText = ""
+        epSearchField.text = ""
+        listCursor = -1
+        return
+      }
+      openPlaylist = null
+    }
+    else if (listsOpen && listsTab === "playlists" && podShowsOpen) {
+      podShowsOpen = false
+    }
+    else if (listsOpen) {
+      listsOpen = false
+    }
     else close()
   }
 
@@ -3466,11 +4146,37 @@ BarWidget {
 
   Timer {
     id: searchDebounce
-    interval: 350
+    interval: 200
     onTriggered: root.runSearch()
   }
 
+  // In-memory LRU cache for recent (source, query) search results (5 min TTL).
+  property var searchCache: ({})
+  property var searchCacheOrder: []
+  readonly property int searchCacheMax: 24
+  readonly property int searchCacheTtlMs: 5 * 60 * 1000
+  function searchCacheKey(src, q) { return src + "\u0000" + q.toLowerCase() }
+  function putSearchCache(src, q, songs, albums, artists) {
+    var key = searchCacheKey(src, q)
+    var m = searchCache, ord = searchCacheOrder.filter(function(k) { return k !== key })
+    m[key] = { songs: songs, albums: albums, artists: artists, at: Date.now() }
+    ord.push(key)
+    while (ord.length > searchCacheMax) {
+      var evict = ord.shift()
+      delete m[evict]
+    }
+    searchCache = m
+    searchCacheOrder = ord
+  }
+
   function runSearch() {
+    if (!currentSourceSearchable) {
+      searchSongs = []
+      searchAlbums = []
+      searchArtists = []
+      searchState = "idle"
+      return
+    }
     var q = searchQuery.trim().slice(0, 200)
     if (q.length < 2) {
       searchSongs = []
@@ -3487,10 +4193,18 @@ BarWidget {
       searchState = "error"
       return
     }
+    var cached = searchCache[searchCacheKey(searchSource, q)]
+    if (cached && Date.now() - cached.at < searchCacheTtlMs) {
+      searchSongs = cached.songs
+      searchAlbums = cached.albums
+      searchArtists = cached.artists
+      searchState = "ready"
+      return
+    }
     searchState = "loading"
     searchProc.forQuery = q
     searchProc.forSource = searchSource
-    searchProc.command = ["cliamp", "remote", "call", "--wait", "provider.search", "--params",
+    searchProc.command = ["cliamp", "remote", "call", "provider.search", "--params",
       JSON.stringify({ provider: searchSource, query: q, limit: searchSource === "spotify" ? 100 : 40 })]
     rerun(searchProc)
   }
@@ -3503,7 +4217,7 @@ BarWidget {
     browseAlbum = null
     browseArtist = null
     searchCursor = -1
-    if (searchOpen) runSearch()
+    if (listsOpen && listsTab === "playlists" && currentSourceSearchable && searchQuery.trim().length >= 2) runSearch()
   }
 
   function albumEntry(t, meta, provider) {
@@ -3527,7 +4241,7 @@ BarWidget {
     var r = jobResult(raw)
     if (!r) { searchState = "error"; return }
     clearSignIn(forSource)
-    var list = Array.isArray(r.tracks) ? r.tracks : []
+    var list = Array.isArray(r.items) ? r.items : []
     var songs = [], albums = [], artists = [], seen = {}
     // Stations are what radio search is for: show more of them.
     // Spotify's results also carry albums and an artist; the others are all tracks.
@@ -3552,6 +4266,7 @@ BarWidget {
     searchAlbums = albums
     searchArtists = artists
     searchState = "ready"
+    putSearchCache(forSource, forQuery, songs, albums, artists)
   }
 
   function openArtist(a) {
@@ -3562,7 +4277,7 @@ BarWidget {
     artistAlbums = []
     artistState = "loading"
     artistProc.forName = a.name
-    artistProc.command = ["cliamp", "remote", "call", "--wait", "provider.search", "--params",
+    artistProc.command = ["cliamp", "remote", "call", "provider.search", "--params",
       JSON.stringify({ provider: "spotify", query: a.name.slice(0, 200), limit: 100 })]
     rerun(artistProc)
   }
@@ -3571,7 +4286,7 @@ BarWidget {
     if (!browseArtist || browseArtist.name !== forName) return
     var r = jobResult(raw)
     if (!r) { artistState = "error"; return }
-    var list = Array.isArray(r.tracks) ? r.tracks : []
+    var list = Array.isArray(r.items) ? r.items : []
     var want = forName.toLowerCase(), songs = [], albums = [], titles = {}
     for (var i = 0; i < list.length; i++) {
       var t = list[i], meta = t && t.provider_meta
@@ -3593,36 +4308,64 @@ BarWidget {
   function openBrowse(a) {
     if (searchOpen) rememberSearch(searchQuery)
     browseAlbum = a
-    browseTracks = []
-    browseState = "loading"
+    var ckey = trackCacheKey(a.provider || "spotify", a.id, true)
+    var cached = tracklistCache[ckey]
+    if (cached && cached.tracks && cached.tracks.length > 0) {
+      browseTracks = cached.tracks
+      browseTotal = cached.total
+      browseLoaded = cached.loaded
+      browseState = "ready"
+      if (Date.now() - cached.at < tracklistTtlMs) return
+    } else {
+      browseTracks = []
+      browseTotal = 0
+      browseLoaded = 0
+      browseState = "loading"
+    }
     browseProc.forId = a.id
-    browseProc.command = ["cliamp", "remote", "call", "--wait", "provider.album_tracks", "--params",
+    browseProc.command = ["cliamp", "remote", "call", "provider.album_tracks", "--params",
       JSON.stringify({ provider: a.provider || "spotify", album: a.id, offset: 0, limit: a.provider === "podcast" ? 200 : 100 })]
-    browseTotal = 0
-    browseLoaded = 0
     rerun(browseProc)
   }
-  // A show's older episodes, as its page is scrolled to the end.
+  // A show's older episodes, as its page is scrolled to the end (or searched).
+  readonly property bool browseIsPodcast: !!browseAlbum && browseAlbum.provider === "podcast"
+  property string browseEpSearchText: ""
+  readonly property string browseEpQuery: browseIsPodcast ? browseEpSearchText.trim().toLowerCase() : ""
+  readonly property var browseShown: {
+    if (!browseIsPodcast || browseEpQuery === "") return browseTracks
+    var q = browseEpQuery
+    return browseTracks.filter(function(t) { return root.episodeMatches(t, q) })
+  }
+  onBrowseAlbumChanged: {
+    browseEpSearchText = ""
+    if (browseEpSearchField.text !== "") browseEpSearchField.text = ""
+  }
+  onBrowseEpQueryChanged: {
+    searchCursor = -1
+    if (browseEpQuery !== "") loadMoreBrowse()
+  }
   property int browseTotal: 0
   property int browseLoaded: 0
   function loadMoreBrowse() {
     if (!browseAlbum || browseAlbum.provider !== "podcast" || browseState !== "ready" || browseLoaded >= browseTotal || browseMoreProc.running) return
+    if (browseEpQuery !== "" && browseLoaded >= 5000) return
     browseMoreProc.forId = browseAlbum.id
-    browseMoreProc.command = ["cliamp", "remote", "call", "--wait", "provider.album_tracks", "--params",
+    browseMoreProc.command = ["cliamp", "remote", "call", "provider.album_tracks", "--params",
       JSON.stringify({ provider: "podcast", album: browseAlbum.id, offset: browseLoaded, limit: 200 })]
     browseMoreProc.running = true
   }
   function takeMoreBrowse(raw, forId) {
     if (!browseAlbum || browseAlbum.id !== forId) return
     var r = jobResult(raw)
-    if (!r || !Array.isArray(r.tracks) || r.tracks.length === 0) { browseTotal = browseLoaded; return }
+    if (!r || !Array.isArray(r.items) || r.items.length === 0) { browseTotal = browseLoaded; return }
     var all = browseTracks.slice()
-    for (var i = 0; i < r.tracks.length; i++) {
-      var t = cleanTrack(r.tracks[i])
+    for (var i = 0; i < r.items.length; i++) {
+      var t = cleanTrack(r.items[i])
       if (t) all.push(t)
     }
-    browseLoaded += r.tracks.length
+    browseLoaded += r.items.length
     keepScroll(browseList, function() { root.browseTracks = all })
+    if (browseEpQuery !== "" && browseLoaded < browseTotal && browseLoaded < 5000) Qt.callLater(loadMoreBrowse)
   }
   Process {
     id: browseMoreProc
@@ -3633,7 +4376,7 @@ BarWidget {
   function takeBrowse(raw, forId) {
     if (!browseAlbum || browseAlbum.id !== forId) return
     var r = jobResult(raw)
-    var list = r && Array.isArray(r.tracks) ? r.tracks : []
+    var list = r && Array.isArray(r.items) ? r.items : []
     var out = []
     for (var i = 0; i < list.length && out.length < 200; i++) {
       var t = cleanTrack(list[i])
@@ -3641,8 +4384,11 @@ BarWidget {
     }
     browseLoaded = list.length
     browseTotal = Math.max(list.length, Number(r && r.total) || 0)
-    browseTracks = out
-    browseState = out.length > 0 ? "ready" : "error"
+    if (browseState === "ready") keepScroll(browseList, function() { root.browseTracks = out })
+    else browseTracks = out
+    browseState = out.length > 0 ? "ready" : (browseState === "ready" ? "ready" : "error")
+    if (out.length > 0) putTrackCache(trackCacheKey(browseAlbum.provider || "spotify", browseAlbum.id, true), out, browseTotal, browseLoaded)
+    if (browseEpQuery !== "" && browseLoaded < browseTotal) Qt.callLater(loadMoreBrowse)
   }
 
   Process {
@@ -3685,7 +4431,22 @@ BarWidget {
   // later frames wait so they don't cut the glide short.
   property bool settling: false
   property var bands: []
-  readonly property bool visWanted: isPlaying && showLabel
+  readonly property bool visWanted: isPlaying && (showLabel || popupOpen)
+
+  // Heavily smoothed low-end energy (0..1) for the cover's ambient halo and
+  // radio wave rings. Clamped and damped so it breathes softly rather than strobing.
+  readonly property real bassLevel: {
+    var n = bands.length
+    if (rampMode || n === 0) return 0
+    var end = Math.max(1, Math.min(4, Math.ceil(n * 0.2)))
+    var sum = 0
+    for (var k = 0; k < end; k++) sum += Math.max(0, Number(bands[k]) || 0)
+    return Math.min(1, Math.sqrt(sum / end) * 1.1)
+  }
+  property real smoothBass: (isPlaying && popupOpen && !Style.reduceMotion) ? bassLevel : 0
+  Behavior on smoothBass {
+    NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic }
+  }
 
   function parseFrame(line) {
     var f
@@ -3808,6 +4569,29 @@ BarWidget {
       }
     }
   }
+  // Bar text: right-click on the widget hides the title (or lyric) text and
+  // shows it again; the note and visualizer stay. Kept in <stateDir>/bar-text
+  // so every monitor's bar follows it.
+  property bool barTextOn: true
+  function toggleBarText() {
+    barTextOn = !barTextOn
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/bar-text"', "sh", stateDir, barTextOn ? "on" : "off"])
+    if (barTextOn) barLyricsOn()
+  }
+  FileView {
+    id: barTextFile
+    path: root.stateDir + "/bar-text"
+    printErrors: false
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      var v = String(text()).trim()
+      if ((v === "on" || v === "off") && root.barTextOn !== (v === "on")) {
+        root.barTextOn = v === "on"
+        root.barLyricsOn()
+      }
+    }
+  }
   // Room for lyrics: while they run, the label grows past maxWidth to fit the
   // song's longest line, as far as the bar has free space: the gap between
   // this widget and the nearest other thing on the side it grows toward. The
@@ -3878,7 +4662,7 @@ BarWidget {
   }
 
   // A song's synced lyrics are running: the label holds its width meanwhile.
-  readonly property bool barLyricsLive: barLyrics && !vertical && isPlaying && lyrics.length > 0 && (!isLive || liveSongStart >= 0)
+  readonly property bool barLyricsLive: barLyrics && barTextOn && !vertical && isPlaying && lyrics.length > 0 && (!isLive || liveSongStart >= 0)
   readonly property bool barTextIsLyric: barLyrics && isPlaying && barLineIdx >= 0 && barLineIdx < lyrics.length
   // What the bar names: the track — for a podcast the episode title, which
   // scrolls when it runs long (the show is in the tooltip and the player).
@@ -3903,10 +4687,13 @@ BarWidget {
     font.pixelSize: Style.font.body
     font.italic: isLyric
 
+    readonly property bool marqueeRunning: marqueeAnim.running
+
     // Long titles scroll, but only while playing and on screen, since
     // each frame redraws the bar.
     NumberAnimation on x {
-      running: slot.front && !slot.isLyric && slot.needsScroll && root.isPlaying && root.visible && !root.popupOpen && !Style.reduceMotion
+      id: marqueeAnim
+      running: root.barTextOn && slot.front && !slot.isLyric && slot.needsScroll && root.isPlaying && root.visible && !root.popupOpen && !Style.reduceMotion
       onRunningChanged: if (!running && slot.front) slot.x = 0
       loops: Animation.Infinite
       duration: Math.max(6000, slot.implicitWidth * 25)
@@ -3924,7 +4711,7 @@ BarWidget {
     }
     function pan(ms) {
       panAnim.stop()
-      if (!needsScroll || Style.reduceMotion) return
+      if (!needsScroll || Style.reduceMotion || !root.barTextOn) return
       panMove.to = boxWidth - implicitWidth
       panMove.duration = Math.max(500, Math.min(ms, 12000) - 1200)
       panAnim.start()
@@ -4003,7 +4790,7 @@ BarWidget {
 
     Item {
       id: clipBox
-      visible: root.showLabel
+      visible: root.showLabel && root.barTextOn
       // While a song's lyrics run in the bar the width holds still, so the
       // bar doesn't shift with every line.
       width: root.barLyricsLive ? root.lyricLabelWidth : Math.min(root.maxLabelWidth, front.implicitWidth)
@@ -4016,6 +4803,20 @@ BarWidget {
       property bool aFront: true
       readonly property Item front: aFront ? slotA : slotB
       readonly property string key: root.barKey
+      // Soft edge fade when text overflows left and/or right, instead of hard
+      // clipping. Continuous marquee scroll keeps both edges faded so characters
+      // glide in and out smoothly; static/panning text ramps each edge's fade
+      // proportionally to its overhang so characters never snap.
+      readonly property real fadePx: Math.min(width * 0.25, Style.space(22))
+      readonly property real fadeFrac: fadePx / Math.max(1, width)
+      readonly property real fadeLeftAmt: !front.needsScroll ? 0
+        : front.marqueeRunning ? 1
+        : Math.max(0, Math.min(1, -front.x / Math.max(1, fadePx)))
+      readonly property real fadeRightAmt: !front.needsScroll ? 0
+        : front.marqueeRunning ? 1
+        : Math.max(0, Math.min(1, (front.x + front.implicitWidth - width) / Math.max(1, fadePx)))
+      readonly property bool needsFade: fadeLeftAmt > 0.001 || fadeRightAmt > 0.001
+
       // Once every binding has caught up (barText may not have yet), and
       // once for several changes at the same moment.
       onKeyChanged: Qt.callLater(swap)
@@ -4049,8 +4850,35 @@ BarWidget {
         if (incoming.isLyric) incoming.pan(root.barLineLeft * 1000)
       }
 
-      BarSlot { id: slotA; front: clipBox.aFront; boxWidth: clipBox.width; height: clipBox.height }
-      BarSlot { id: slotB; front: !clipBox.aFront; boxWidth: clipBox.width; height: clipBox.height; opacity: 0 }
+      Item {
+        id: slotLayer
+        anchors.fill: parent
+        clip: true
+        layer.enabled: clipBox.needsFade
+        layer.smooth: true
+        layer.effect: MultiEffect {
+          maskEnabled: true
+          maskSource: clipMask
+          maskThresholdMin: 0.5
+          maskSpreadAtMin: 1.0
+        }
+        BarSlot { id: slotA; front: clipBox.aFront; boxWidth: clipBox.width; height: clipBox.height }
+        BarSlot { id: slotB; front: !clipBox.aFront; boxWidth: clipBox.width; height: clipBox.height; opacity: 0 }
+      }
+
+      Rectangle {
+        id: clipMask
+        anchors.fill: parent
+        layer.enabled: true
+        visible: false
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 1 - clipBox.fadeLeftAmt) }
+          GradientStop { position: clipBox.fadeFrac; color: "white" }
+          GradientStop { position: 1.0 - clipBox.fadeFrac; color: "white" }
+          GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, 1 - clipBox.fadeRightAmt) }
+        }
+      }
 
       ParallelAnimation {
         id: barOut
@@ -4092,12 +4920,14 @@ BarWidget {
       if (mouse.button === Qt.LeftButton) {
         if (root.bar) root.bar.hideTooltip(root)
         root.popupOpen = !root.popupOpen
+      } else if (mouse.button === Qt.RightButton) {
+        // The title (or lyric) text comes and goes; note and visualizer stay.
+        root.toggleBarText()
+        if (root.bar && !root.popupOpen) root.bar.showTooltip(root, root.barTextOn ? "Text in the bar: on" : "Text in the bar: off")
       } else if (!root.player) {
         root.openCliamp()
-      } else if (mouse.button === Qt.MiddleButton) {
-        if (root.player.canGoNext) root.player.next()
-      } else if (root.player.canTogglePlaying) {
-        root.player.togglePlaying()
+      } else if (root.player.canGoNext) {
+        root.player.next()
       }
     }
     // One wheel notch (120) is 5%. Touchpads send smaller deltas, which add
@@ -4134,7 +4964,7 @@ BarWidget {
   readonly property string coverSource: artFile !== "" && artFileUrl === artUrl ? "file://" + artFile : artUrl
 
   onArtUrlChanged: fetchArt()
-  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); progressFile.reload(); podFile.reload(); keysAnswerFile.reload(); hiddenFile.reload(); podSubsFile.reload() }
+  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); barTextFile.reload(); progressFile.reload(); podFile.reload(); keysAnswerFile.reload(); hiddenFile.reload(); podSubsFile.reload() }
 
   function fetchArt() {
     var url = String(artUrl || "")
@@ -4632,6 +5462,41 @@ BarWidget {
   }
   function fgFill(alpha) { return Qt.rgba(themeFg.r, themeFg.g, themeFg.b, alpha) }
 
+  // Tiny 3-bar live equalizer for the playing track in tracklists and the queue.
+  component MiniEq: Item {
+    id: eq
+    property color barColor: root.themeAccent
+    property real barHeight: Style.space(10)
+    implicitWidth: Style.space(10)
+    implicitHeight: barHeight
+
+    Row {
+      anchors.centerIn: parent
+      spacing: Math.max(1, Math.round(Style.space(1.5)))
+      Repeater {
+        model: 3
+        Item {
+          required property int index
+          width: Math.max(2, Math.round(Style.space(2)))
+          height: eq.barHeight
+          Rectangle {
+            anchors.bottom: parent.bottom
+            width: parent.width
+            radius: width / 2
+            color: eq.barColor
+            readonly property real lvl: (root.isPlaying && !Style.reduceMotion)
+              ? root.barLevel(index * 2)
+              : (index === 1 ? 0.65 : 0.35)
+            height: Math.max(Math.max(2, Math.round(eq.barHeight * 0.22)), Math.round(eq.barHeight * (0.24 + lvl * 0.76)))
+            Behavior on height {
+              NumberAnimation { duration: Style.duration(root.barAnimMs); easing.type: Easing.OutCubic }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // What to do about a source that isn't ready: set up or sign in to
   // Spotify right here, or sign in to another service from cliamp.
   component SetupCard: Column {
@@ -4685,334 +5550,352 @@ BarWidget {
     }
   }
 
-  // The sources, each with its name. When they all fit they sit in a row.
-  // When they don't, they are a wheel: the picked one in the middle, the
-  // others running off to either side and round again with no end. Click
-  // one, scroll over them, or press Tab.
-  component SourceWheel: Item {
-    id: wheel
-    property var model: []
-    property string current: ""
-    signal picked(string key)
-    readonly property int count: model.length
-    // A row that is only a little too wide is drawn tighter instead of
-    // turned into a wheel: a cut-off name is worse than a snug one.
-    property bool tight: false
-    property bool fits: true
-    readonly property real pad: tight ? Style.space(3) : Style.space(7)
-    readonly property real gap: tight ? Style.space(2) : Style.space(4)
-    onTightChanged: Qt.callLater(wheel.settle)
-    // The row's width, and (as a wheel) one time round it.
-    property real rowWidth: 0
-    property real period: 0
-    // The wheel is the row three times over; `at` is the copy of the picked
-    // source in the middle of the view, kept in the middle copy.
-    readonly property int copies: fits ? 1 : 3
-    property int at: 0
-    property int wantAt: -1     // the very button clicked, when one was
-    property real offset: 0     // the row's x
-    implicitHeight: probe.implicitHeight
-    clip: true
-
-    NumberAnimation {
-      id: turnAnim
-      target: wheel
-      property: "offset"
-      duration: Style.duration(300)
-      easing.type: Easing.OutCubic
-    }
-
-    function chipWidth(i) {
-      var it = spokes.itemAt(i)
-      return it ? it.implicitWidth : 0
-    }
-    // Where button i's middle is along the row.
-    function middleOf(i) {
-      var x = 0
-      for (var j = 0; j < i; j++) x += chipWidth(j) + gap
-      return x + chipWidth(i) / 2
-    }
-    function measure() {
-      var inner = 0
-      for (var i = 0; i < count; i++) inner += chipWidth(i) - 2 * pad
-      var wide = inner + count * 2 * Style.space(7) + (count - 1) * Style.space(4)
-      var snug = inner + count * 2 * Style.space(3) + (count - 1) * Style.space(2)
-      tight = wide > width + 0.5 && snug <= width + 0.5
-      fits = wide <= width + 0.5 || tight
-      rowWidth = tight ? snug : wide
-      period = wide + Style.space(4)
-    }
-    function step(dir) {
-      if (count < 2) return
-      var i = 0
-      for (var j = 0; j < count; j++) if (model[j].key === current) i = j
-      picked(model[(i + dir + count) % count].key)
-    }
-    // Bring the picked source to the middle, the short way round.
-    function turn(animated) {
-      if (count === 0 || spokes.count < count * copies) return
-      measure()
-      // Measuring may have changed how many buttons there are: they call back.
-      if (spokes.count !== count * copies) return
-      var idx = 0
-      for (var j = 0; j < count; j++) if (model[j].key === current) idx = j
-      if (fits) {
-        turnAnim.stop()
-        at = idx
-        offset = (width - rowWidth) / 2
-        return
+  // Floating source switcher & inline source manager, anchored below the
+  // browse header pill. In switch mode it lists every visible source with
+  // its full name, shortcut number and playing indicator; in manage mode
+  // (Ctrl+E or "Manage sources") it lets you hide/show and reorder sources.
+  component SourcePopover: Item {
+    id: spop
+    property bool open: false
+    property real shown: open ? 1 : 0
+    Behavior on shown {
+      NumberAnimation {
+        duration: Style.duration(spop.open ? 160 : 120)
+        easing.type: Easing.OutCubic
       }
-      // Back to the middle copy first: the same picture, one turn along.
-      var k = Math.floor(at / count) - 1
-      if (k !== 0) {
-        turnAnim.stop()
-        at -= k * count
-        offset += k * period
-      }
-      var best = count + idx, bestD = 1e9
-      for (var c = 0; c < copies; c++) {
-        var cand = c * count + idx
-        var d = Math.abs(cand - at)
-        if (cand === wantAt - k * count) d = -1   // the one that was clicked
-        if (d < bestD) { bestD = d; best = cand }
-      }
-      wantAt = -1
-      at = best
-      var to = width / 2 - middleOf(best)
-      turnAnim.stop()
-      if (animated && !Style.reduceMotion) {
-        turnAnim.from = offset
-        turnAnim.to = to
-        turnAnim.start()
-      } else offset = to
     }
-    function settle() { turn(false) }
-    onCurrentChanged: turn(true)
-    onWidthChanged: settle()
-    onVisibleChanged: if (visible) Qt.callLater(wheel.settle)
-    onModelChanged: { at = count; Qt.callLater(wheel.settle) }
+    visible: shown > 0
 
-    // A button, for the height.
-    DropButton {
-      id: probe
-      visible: false
-      iconText: root.sourceIcon("spotify")
-      text: "Spotify"
-      fontSize: Style.font.caption
-      iconSize: Style.font.body
-      horizontalPadding: Style.space(7)
-      verticalPadding: Style.space(2)
-      bordered: true
-    }
-
-    MouseArea {
+    // Dim scrim over the browse content behind the popover; clicking it closes.
+    Rectangle {
       anchors.fill: parent
-      acceptedButtons: Qt.NoButton
-      property real turned: 0
-      onWheel: function(w) {
-        turned += w.angleDelta.y !== 0 ? w.angleDelta.y : -w.angleDelta.x
-        var steps = turned > 0 ? Math.floor(turned / 120) : Math.ceil(turned / 120)
-        if (steps === 0) return
-        turned -= steps * 120
-        wheel.step(steps > 0 ? -1 : 1)
+      radius: Style.space(4)
+      color: Qt.rgba(root.themeBottom.r, root.themeBottom.g, root.themeBottom.b, 0.65)
+      opacity: spop.shown
+      MouseArea {
+        anchors.fill: parent
+        onClicked: root.closeSourcePopover()
       }
     }
 
-    Row {
-      id: strip
-      x: wheel.offset
-      anchors.verticalCenter: parent.verticalCenter
-      spacing: wheel.gap
+    // The popover card itself, growing from top-left under the header pill.
+    Rectangle {
+      id: spopCard
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.top: parent.top
+      height: Math.min(parent.height - Style.space(6), spopCol.implicitHeight + Style.space(12))
+      radius: Style.space(6)
+      color: root.themeTop
+      border.width: 1
+      border.color: Qt.rgba(root.themeAccent.r, root.themeAccent.g, root.themeAccent.b, 0.35)
+      opacity: spop.shown
+      scale: 0.96 + 0.04 * spop.shown
+      transformOrigin: Item.TopLeft
+      clip: true
 
-      Repeater {
-        id: spokes
-        model: wheel.count * wheel.copies
-        onItemAdded: Qt.callLater(wheel.settle)
+      // Swallow clicks inside the card so they don't hit the scrim.
+      MouseArea { anchors.fill: parent }
 
-        DropButton {
-          id: spoke
-          required property int index
-          readonly property var source: wheel.model[index % wheel.count] || ({ key: "", name: "" })
-          readonly property bool isCurrent: source.key === wheel.current
-          // How far from the middle of the view: sources fade toward its ends.
-          readonly property real away: Math.abs(wheel.offset + x + width / 2 - wheel.width / 2) / Math.max(1, wheel.width / 2)
-          readonly property int number: root.sourceNumber(source.key)
-          iconText: root.sourceIcon(source.key)
-          text: source.name
-          tooltipText: number > 0 ? source.name + " (" + (root.searchOpen && !root.listsOpen ? "Alt+" : "") + number + ")" : ""
-          fontSize: Style.font.caption
-          iconSize: Style.font.body
-          horizontalPadding: wheel.pad
-          verticalPadding: Style.space(2)
-          bordered: true
-          lit: isCurrent
-          // The highlight fades from one source to the next.
-          property real glow: isCurrent ? 1 : 0.7
-          Behavior on glow { NumberAnimation { duration: Style.duration(240) } }
-          Behavior on color { ColorAnimation { duration: Style.duration(240) } }
-          opacity: glow * (wheel.fits ? 1 : Math.max(0.25, Math.min(1, 1.45 - away * 1.2)))
-          foreground: root.themeFg
-          accent: root.themeAccent
-          onClicked: {
-            wheel.wantAt = index
-            if (isCurrent) wheel.turn(true)
-            else wheel.picked(source.key)
+      Column {
+        id: spopCol
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: Style.space(6)
+        spacing: Style.space(4)
+
+        // Manage-mode header bar
+        Item {
+          width: parent.width
+          height: visible ? Math.max(manageTitle.implicitHeight, manageDone.implicitHeight) : 0
+          visible: root.sourcesEditing
+
+          Label {
+            id: manageTitle
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(4)
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Manage sources"
+            font.pixelSize: Style.font.caption
+            font.bold: true
+            font.capitalization: Font.AllUppercase
+            font.letterSpacing: 1.2
+            color: root.themed ? root.themeAccent2 : root.themeFg
+            opacity: 0.85
+          }
+          DropButton {
+            id: manageDone
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: String.fromCodePoint(0xF012C)
+            text: "Done"
+            tooltipText: "Done (Esc)"
+            fontSize: Style.font.caption
+            iconSize: Style.font.bodySmall
+            horizontalPadding: Style.space(6)
+            verticalPadding: Style.space(2)
+            bordered: true
+            lit: true
+            onClicked: root.doneEditingSources()
           }
         }
-      }
-    }
-  }
 
-  // The top of search and of the library. In the corners, the button that
-  // edits the sources and the one that closes the page, with the page's
-  // name between them; under them the source wheel, the whole width its
-  // own. While editing, every source is a button there instead: lit ones
-  // show, dim ones are hidden.
-  component SourceBar: Column {
-    id: sbar
-    property var model: []
-    property string current: ""
-    property string title: ""
-    property string closeTip: "Close"
-    signal picked(string key)
-    signal closed()
-    spacing: Style.space(6)
+        // Source list (scrollable when many sources exist)
+        Flickable {
+          id: spopFlick
+          width: parent.width
+          height: Math.min(spopListCol.implicitHeight, spop.height - Style.space(76))
+          contentHeight: spopListCol.implicitHeight
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          interactive: contentHeight > height
 
-    Item {
-      width: parent.width
-      height: Math.max(sbarClose.implicitHeight, sbarEdit.implicitHeight)
+          Column {
+            id: spopListCol
+            width: spopFlick.width
+            spacing: Style.space(2)
 
-      DropButton {
-        id: sbarEdit
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        iconText: String.fromCodePoint(root.sourcesEditing ? 0xF012C : 0xF062E)
-        iconSize: Style.font.body
-        horizontalPadding: Style.space(6)
-        tooltipText: root.sourcesEditing ? "Done (Esc)" : "Hide, show or reorder sources (Ctrl+E)"
-        lit: root.sourcesEditing
-        opacity: root.sourcesEditing ? 1 : 0.6
-        foreground: root.themeFg
-        accent: root.themeAccent
-        onClicked: root.sourcesEditing ? root.doneEditingSources() : root.editSources()
-      }
-      Label {
-        anchors.left: sbarEdit.right
-        anchors.right: sbarClose.left
-        anchors.verticalCenter: parent.verticalCenter
-        horizontalAlignment: Text.AlignHCenter
-        text: root.sourcesEditing ? "Sources" : sbar.title
-        font.pixelSize: Style.font.body
-        font.bold: true
-        color: root.themed ? root.themeAccent2 : root.themeFg
-      }
-      DropButton {
-        id: sbarClose
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        iconText: "󰅖"
-        iconSize: Math.round(Style.font.icon * 1.2)
-        tooltipText: sbar.closeTip
-        foreground: root.themeFg
-        accent: root.themeAccent
-        onClicked: sbar.closed()
-      }
-    }
+            // ---- Switch mode: visible sources ----
+            Repeater {
+              model: !root.sourcesEditing ? root.shownSources : []
 
-    SourceWheel {
-      width: parent.width
-      visible: !root.sourcesEditing
-      model: sbar.model
-      current: sbar.current
-      onPicked: function(key) { sbar.picked(key) }
-    }
+              Item {
+                id: srow
+                required property var modelData
+                required property int index
+                readonly property bool isCurrent: modelData.key === root.pickedSource
+                readonly property bool isPlaying: modelData.key === root.playingSource && root.hasTrack
+                readonly property bool picked: root.sourcePopoverCursor === index
+                readonly property int num: index < 9 ? index + 1 : 0
+                width: spopListCol.width
+                height: Style.space(28)
 
-    Flow {
-      id: sbarFlow
-      width: parent.width
-      visible: root.sourcesEditing
-      spacing: Style.space(4)
-      // The place in the order under a point of the window. By where the
-      // buttons are laid out, not where a dragged one has been carried to
-      // (childAt would find that one under the pointer every time).
-      function placeAt(scenePos) {
-        var p = sbarFlow.mapFromItem(null, scenePos.x, scenePos.y)
-        for (var i = 0; i < sbarFlow.children.length; i++) {
-          var c = sbarFlow.children[i]
-          if (c.isSourceChip === true && p.x >= c.x && p.x < c.x + c.width && p.y >= c.y && p.y < c.y + c.height) return c.index
+                HoverHandler { id: srowHover }
+                Rectangle {
+                  anchors.fill: parent
+                  radius: Style.space(4)
+                  color: root.themeAccent
+                  opacity: srow.picked ? 0.22 : srow.isCurrent ? 0.14 : (srowHover.hovered ? 0.10 : 0)
+                }
+
+                Label {
+                  id: srowIcon
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.sourceIcon(srow.modelData.key)
+                  font.pixelSize: Style.font.body
+                  color: srow.isCurrent ? root.themeAccent : root.themeFg
+                }
+
+                Label {
+                  anchors.left: srowIcon.right
+                  anchors.leftMargin: Style.space(8)
+                  anchors.right: srowRight.left
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: srow.modelData.name
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: srow.isCurrent
+                  color: srow.isCurrent ? root.themeAccent : root.themeFg
+                }
+
+                Row {
+                  id: srowRight
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+
+                  Label {
+                    visible: srow.isPlaying
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "●"
+                    font.pixelSize: Style.font.caption
+                    color: root.themeAccent
+                  }
+                  Label {
+                    visible: srow.num > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: String(srow.num)
+                    font.pixelSize: Style.font.caption
+                    opacity: 0.45
+                  }
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.pickedSource = srow.modelData.key
+                    root.closeSourcePopover()
+                  }
+                }
+              }
+            }
+
+            // ---- Manage mode: all sources (hide/show + reorder) ----
+            Repeater {
+              model: root.sourcesEditing ? root.sources : []
+
+              Item {
+                id: erow
+                required property var modelData
+                required property int index
+                readonly property bool off: root.isHidden(modelData.key)
+                readonly property bool picked: root.sourceEditCursor === index
+                width: spopListCol.width
+                height: Style.space(28)
+
+                HoverHandler { id: erowHover }
+                Rectangle {
+                  anchors.fill: parent
+                  radius: Style.space(4)
+                  color: root.themeAccent
+                  opacity: erow.picked ? 0.22 : (erowHover.hovered ? 0.10 : 0)
+                }
+
+                // Toggle visibility
+                MouseArea {
+                  anchors.left: parent.left
+                  anchors.right: erowMove.left
+                  anchors.top: parent.top
+                  anchors.bottom: parent.bottom
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.sourceEditCursor = erow.index
+                    root.toggleHidden(erow.modelData.key)
+                  }
+                }
+
+                Label {
+                  id: erowEye
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: String.fromCodePoint(erow.off ? 0xF0209 : 0xF0208)
+                  font.pixelSize: Style.font.bodySmall
+                  color: erow.off ? root.themeFg : root.themeAccent
+                  opacity: erow.off ? 0.35 : 0.9
+                }
+
+                Label {
+                  id: erowIcon
+                  anchors.left: erowEye.right
+                  anchors.leftMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.sourceIcon(erow.modelData.key)
+                  font.pixelSize: Style.font.body
+                  opacity: erow.off ? 0.4 : 1
+                }
+
+                Label {
+                  anchors.left: erowIcon.right
+                  anchors.leftMargin: Style.space(6)
+                  anchors.right: erowMove.left
+                  anchors.rightMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: erow.modelData.name
+                  font.pixelSize: Style.font.bodySmall
+                  opacity: erow.off ? 0.4 : 1
+                }
+
+                // Reorder up / down
+                Row {
+                  id: erowMove
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(4)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(2)
+
+                  DropButton {
+                    iconText: "󰁝"
+                    iconSize: Style.font.bodySmall
+                    horizontalPadding: Style.space(4)
+                    verticalPadding: Style.space(2)
+                    tooltipText: "Move up (Shift+↑)"
+                    enabled: erow.index > 0
+                    opacity: enabled ? 0.75 : 0.2
+                    onClicked: root.moveSource(erow.index, erow.index - 1)
+                  }
+                  DropButton {
+                    iconText: "󰁅"
+                    iconSize: Style.font.bodySmall
+                    horizontalPadding: Style.space(4)
+                    verticalPadding: Style.space(2)
+                    tooltipText: "Move down (Shift+↓)"
+                    enabled: erow.index < root.sources.length - 1
+                    opacity: enabled ? 0.75 : 0.2
+                    onClicked: root.moveSource(erow.index, erow.index + 1)
+                  }
+                }
+              }
+            }
+          }
         }
-        return -1
-      }
 
-      Repeater {
-        model: root.sourcesEditing ? root.sources : []
+        // Divider + Manage footer (in switch mode)
+        Rectangle {
+          width: parent.width
+          height: 1
+          visible: !root.sourcesEditing
+          color: Qt.rgba(root.themeFg.r, root.themeFg.g, root.themeFg.b, 0.12)
+        }
 
-        DropButton {
-          id: chip
-          required property var modelData
-          required property int index
-          readonly property bool isSourceChip: true
-          readonly property bool off: root.isHidden(modelData.key)
-          readonly property bool dragged: chipDrag.active
-          iconText: root.sourceIcon(modelData.key)
-          text: modelData.name
-          tooltipText: root.sourceDragFrom >= 0 ? "" : off ? "Hidden: click to show" : "Click to hide"
-          fontSize: Style.font.caption
-          iconSize: Style.font.body
-          horizontalPadding: Style.space(7)
-          verticalPadding: Style.space(2)
-          bordered: true
-          lit: !off
-          // The keyboard's cursor, or the place a dragged source would take.
-          hasCursor: root.sourceDragFrom >= 0 ? (root.sourceDragTo === index && !dragged) : root.sourceEditCursor === index
-          opacity: off && !dragged ? 0.45 : 1
-          z: dragged ? 1 : 0
-          // Carried over the others it is solid, so their names don't show
-          // through it.
+        Item {
+          width: parent.width
+          height: Style.space(26)
+          visible: !root.sourcesEditing
+
+          HoverHandler { id: manageFootHover }
           Rectangle {
             anchors.fill: parent
-            z: -1
-            visible: chip.dragged
-            radius: chip.radius
-            color: root.themeTop
+            radius: Style.space(4)
+            color: root.themeAccent
+            opacity: manageFootHover.hovered ? 0.12 : 0
           }
-          foreground: root.themeFg
-          accent: root.themeAccent
-          onClicked: { root.sourceEditCursor = index; root.toggleHidden(modelData.key) }
-
-          // Dragged, it follows the pointer; let go over another source, it
-          // takes that one's place. The order only changes on the drop.
-          transform: Translate {
-            x: chip.dragged ? chipDrag.activeTranslation.x : 0
-            y: chip.dragged ? chipDrag.activeTranslation.y : 0
+          Label {
+            id: manageFootIcon
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            text: String.fromCodePoint(0xF062E)
+            font.pixelSize: Style.font.bodySmall
+            opacity: 0.7
           }
-          DragHandler {
-            id: chipDrag
-            target: null
-            onActiveChanged: {
-              if (active) {
-                root.sourceDragFrom = chip.index
-                root.sourceDragTo = chip.index
-              } else Qt.callLater(root.dropSource)   // it rebuilds the buttons, this one included
-            }
-            onActiveTranslationChanged: {
-              if (!active) return
-              var at = sbarFlow.placeAt(centroid.scenePosition)
-              if (at >= 0) root.sourceDragTo = at
-            }
+          Label {
+            anchors.left: manageFootIcon.right
+            anchors.leftMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Manage sources"
+            font.pixelSize: Style.font.caption
+            opacity: 0.75
+          }
+          Label {
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Ctrl+E"
+            font.pixelSize: Style.font.caption
+            opacity: 0.4
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.openSourcePopover(true)
           }
         }
+
+        Label {
+          width: parent.width
+          visible: root.sourcesEditing
+          horizontalAlignment: Text.AlignHCenter
+          font.pixelSize: Style.font.caption
+          opacity: 0.55
+          text: "Click to hide · ↑↓ or Shift+↑↓ to reorder"
+        }
       }
-    }
-    Label {
-      width: parent.width
-      visible: root.sourcesEditing
-      horizontalAlignment: Text.AlignHCenter
-      wrapMode: Text.WordWrap
-      elide: Text.ElideNone
-      font.pixelSize: Style.font.caption
-      opacity: 0.6
-      text: "Click a source to hide it or bring it back. Drag it, or Shift + arrows, to move it."
     }
   }
 
@@ -5118,17 +6001,30 @@ BarWidget {
       color: root.themeAccent
       opacity: str.cursor ? 0.22 : (str.current ? 0.16 : (strHover.hovered ? 0.08 : 0))
     }
-    Label {
+    Item {
       id: strNum
       anchors.left: parent.left
       anchors.leftMargin: Style.space(4)
       anchors.verticalCenter: parent.verticalCenter
       width: str.numWidth
+      height: Style.space(14)
       visible: !str.showArt
-      text: str.current ? "▶" : str.isEpisode ? root.episodeDay(str.track) : str.number
-      font.pixelSize: Style.font.caption
-      color: str.current ? root.themeAccent : root.themeFg
-      opacity: str.current ? 1 : str.epState === "played" ? 0.3 : 0.5
+
+      Label {
+        anchors.fill: parent
+        verticalAlignment: Text.AlignVCenter
+        visible: !(str.current && root.isPlaying)
+        text: str.current ? "❚❚" : str.isEpisode ? root.episodeDay(str.track) : str.number
+        font.pixelSize: Style.font.caption
+        color: str.current ? root.themeAccent : root.themeFg
+        opacity: str.current ? 1 : str.epState === "played" ? 0.3 : 0.5
+      }
+      MiniEq {
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        visible: str.current && root.isPlaying
+        barColor: root.themeAccent
+      }
     }
     Rectangle {
       id: strArt
@@ -5154,6 +6050,13 @@ BarWidget {
         crop: true
         url: str.showArt ? str.art : ""
       }
+      // Subtle 1px inner hairline on list art thumbnails.
+      Rectangle {
+        anchors.fill: parent
+        color: "transparent"
+        border.width: 1
+        border.color: root.lightUi ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.12)
+      }
       // The one playing.
       Rectangle {
         anchors.fill: parent
@@ -5161,9 +6064,16 @@ BarWidget {
         color: Qt.rgba(0, 0, 0, 0.55)
         Label {
           anchors.centerIn: parent
-          text: "▶"
+          visible: !root.isPlaying
+          text: "❚❚"
           font.pixelSize: Style.font.body
           color: "white"
+        }
+        MiniEq {
+          anchors.centerIn: parent
+          visible: root.isPlaying
+          barColor: "white"
+          barHeight: Style.space(13)
         }
       }
     }
@@ -5217,7 +6127,7 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
         // An episode under way says what's left of it.
         text: str.epState === "started" ? root.episodeLeft(str.track)
-          : str.track.duration_secs > 0 ? root.clock(str.track.duration_secs) : ""
+          : str.track.duration > 0 ? root.clock(str.track.duration) : ""
         font.pixelSize: Style.font.caption
         color: str.epState === "started" ? root.themeAccent : root.themeFg
         opacity: str.epState === "started" ? 0.9 : str.epState === "played" ? 0.3 : 0.5
@@ -5306,9 +6216,11 @@ BarWidget {
     // border. With no cover colors it is the theme's popup color as a flat
     // fill (a one-color gradient renders a shade off), like the other dropdowns.
     Rectangle {
+      id: cardBackdrop
       anchors.fill: parent
       anchors.margins: -popup.padding
       radius: Math.max(0, Style.cornerRadius - Style.space(2))
+      clip: true
       color: root.themeTop
       Behavior on color { ColorAnimation { duration: Style.duration(250) } }
       gradient: root.themed ? coverGradient : null
@@ -5317,6 +6229,44 @@ BarWidget {
         GradientStop { position: 0.0; color: root.themeTop; Behavior on color { ColorAnimation { duration: Style.duration(250) } } }
         GradientStop { position: 0.55; color: root.themeMid; Behavior on color { ColorAnimation { duration: Style.duration(250) } } }
         GradientStop { position: 1.0; color: root.themeBottom; Behavior on color { ColorAnimation { duration: Style.duration(250) } } }
+      }
+
+      // Soft blurred wash of the album art itself, blended over the gradient
+      // for organic color blooms instead of flat horizontal bands.
+      Image {
+        id: backdropArt
+        anchors.fill: parent
+        fillMode: Image.PreserveAspectCrop
+        source: root.popupOpen && root.themed && root.artUrl !== "" ? root.shownCover : ""
+        sourceSize.width: 96
+        sourceSize.height: 96
+        asynchronous: true
+        cache: true
+        visible: false
+      }
+      Rectangle {
+        id: backdropMask
+        anchors.fill: parent
+        radius: cardBackdrop.radius
+        color: "white"
+        layer.enabled: true
+        visible: false
+      }
+      MultiEffect {
+        anchors.fill: parent
+        source: backdropArt
+        autoPaddingEnabled: false
+        blurEnabled: true
+        blur: 1.0
+        blurMax: 64
+        maskEnabled: true
+        maskSource: backdropMask
+        saturation: root.lightUi ? 0.12 : 0.28
+        brightness: root.lightUi ? 0.15 : -0.18
+        opacity: (root.themed && root.artUrl !== "" && backdropArt.status === Image.Ready)
+          ? (root.lightUi ? 0.14 : 0.24) : 0
+        visible: opacity > 0.005
+        Behavior on opacity { NumberAnimation { duration: Style.duration(350); easing.type: Easing.OutCubic } }
       }
     }
 
@@ -5330,8 +6280,8 @@ BarWidget {
       Item {
         width: parent.width
         height: Math.max(albumHeader.implicitHeight, searchButton.implicitHeight)
-        opacity: root.searchOpen ? 0 : 1 - root.sheetShown
-        enabled: !root.searchOpen && !root.lyricsOpen && !root.keysOpen && !root.listsOpen
+        opacity: 1 - root.sheetShown
+        enabled: !root.lyricsOpen && !root.chaptersOpen && !root.keysOpen && !root.listsOpen
 
       // The playing station's star, across from the search button.
       StarToggle {
@@ -5349,19 +6299,12 @@ BarWidget {
         id: searchButton
         anchors.right: parent.right
         anchors.top: parent.top
-        iconText: root.searchOpen ? "󰅖" : "󰍉"
+        iconText: "󰍉"
         iconSize: Math.round(Style.font.icon * 1.2)
-        tooltipText: root.searchOpen ? "Close search" : "Search (/)"
+        tooltipText: "Browse & search (/)"
         foreground: root.themeFg
         accent: root.themeAccent
-        onClicked: {
-          if (root.searchOpen) {
-            root.closeSearch()
-            escCatcher.forceActiveFocus()
-          } else {
-            root.openSearch()
-          }
-        }
+        onClicked: root.openSearch()
       }
 
       Column {
@@ -5421,21 +6364,84 @@ BarWidget {
         id: bodyCol
         width: parent.width
         spacing: Style.space(10)
-        opacity: root.searchOpen ? 0 : 1 - root.sheetShown
-        enabled: !root.searchOpen && !root.lyricsOpen && !root.keysOpen && !root.listsOpen
+        opacity: 1 - root.sheetShown
+        enabled: !root.lyricsOpen && !root.chaptersOpen && !root.keysOpen && !root.listsOpen
 
       // Cover. Click it to flip the sleeve over to the back: the album's
       // tracklist. Click the back (outside a track) to flip it again.
       Item {
+        id: sleeveStage
         width: parent.width
         height: width
         // Drawn above the rows below, so the lifted sleeve isn't covered.
         z: 1
 
+        // Bass-reactive ambient halo behind the sleeve: warm and heavily
+        // smoothed so it breathes with the music rather than strobing.
+        Rectangle {
+          id: haloSource
+          anchors.centerIn: parent
+          width: parent.width * 0.94
+          height: parent.height * 0.94
+          radius: Style.spacing.labelGap * 2
+          color: root.themed ? root.themeAccent : root.themeSpot
+          visible: false
+        }
+        MultiEffect {
+          anchors.fill: haloSource
+          source: haloSource
+          blurEnabled: true
+          blur: 1.0
+          blurMax: 56
+          scale: sleeveBreath.scale * sleeve.scale * (1.02 + root.smoothBass * 0.07)
+          opacity: {
+            if (!root.hasTrack || root.flipped) return 0
+            var base = root.lightUi ? 0.14 : (root.themed ? 0.24 : 0.16)
+            var lift = (sleeve.scale - 1.0) * 1.4
+            var bass = root.smoothBass * (root.lightUi ? 0.12 : 0.22)
+            return Math.min(0.55, (root.isPlaying ? base + bass : base * 0.45) + lift)
+          }
+          visible: opacity > 0.005
+          Behavior on opacity { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+        }
+
+        // Dynamic elevation shadow: softens and drops further as the sleeve
+        // lifts during a 3D flip, and tightens when paused.
+        Rectangle {
+          id: shadowSource
+          anchors.centerIn: parent
+          width: parent.width
+          height: parent.height
+          radius: Style.spacing.labelGap
+          color: "#000000"
+          visible: false
+        }
+        MultiEffect {
+          anchors.fill: shadowSource
+          source: shadowSource
+          shadowEnabled: true
+          shadowColor: Qt.rgba(0, 0, 0, root.lightUi ? 0.22 : 0.52)
+          shadowHorizontalOffset: 0
+          shadowVerticalOffset: Style.space(6) + Math.max(0, sleeve.scale - 1.0) * Style.space(120)
+          shadowBlur: Math.min(1.0, (root.isPlaying ? 0.55 : 0.35) + Math.max(0, sleeve.scale - 1.0) * 4.5)
+          scale: sleeveBreath.scale * sleeve.scale * 0.98
+          opacity: root.hasTrack ? 1 : 0.5
+          Behavior on shadowBlur { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+        }
+
+      // Play/pause sleeve breath: settles gently to 0.96 when paused and
+      // pops back to 1.0 when playing (stays full size while flipped).
+      Item {
+        id: sleeveBreath
+        anchors.fill: parent
+        scale: (!root.hasTrack || root.isPlaying || root.flipped || Style.reduceMotion) ? 1.0 : 0.96
+        Behavior on scale {
+          NumberAnimation { duration: Style.duration(260); easing.type: Easing.OutCubic }
+        }
+
       Flipable {
         id: sleeve
         anchors.fill: parent
-        visible: !root.searchOpen
 
         // Lifted while it turns: up to 108% over the first half, set back
         // down over the second, timed to the 560 ms flip.
@@ -5491,18 +6497,40 @@ BarWidget {
         }
 
         front: Rectangle {
+          id: sleeveFront
           anchors.fill: parent
           radius: Style.spacing.labelGap
           clip: true
           color: Qt.rgba(root.plainFg.r, root.plainFg.g, root.plainFg.b, Style.normalFillAlpha)
-          // Turns for the cover swap (see coverFlip).
-          transform: Rotation {
-            id: swapRot
-            origin.x: sleeve.width / 2
-            origin.y: sleeve.height / 2
-            axis { x: 0; y: 1; z: 0 }
-            angle: 0
-          }
+
+          property real tiltX: 0
+          property real tiltY: 0
+          readonly property bool tiltActive: frontMouse.containsMouse && !root.flipped && !coverFlip.running && !liftAnim.running && !Style.reduceMotion
+
+          // Turns for the cover swap (see coverFlip) plus subtle 3D pointer tilt.
+          transform: [
+            Rotation {
+              id: swapRot
+              origin.x: sleeve.width / 2
+              origin.y: sleeve.height / 2
+              axis { x: 0; y: 1; z: 0 }
+              angle: 0
+            },
+            Rotation {
+              origin.x: sleeve.width / 2
+              origin.y: sleeve.height / 2
+              axis { x: 0; y: 1; z: 0 }
+              angle: sleeveFront.tiltActive ? sleeveFront.tiltX * 3.5 : 0
+              Behavior on angle { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            },
+            Rotation {
+              origin.x: sleeve.width / 2
+              origin.y: sleeve.height / 2
+              axis { x: 1; y: 0; z: 0 }
+              angle: sleeveFront.tiltActive ? -sleeveFront.tiltY * 3.5 : 0
+              Behavior on angle { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            }
+          ]
 
           SizedImage {
             anchors.fill: parent
@@ -5511,21 +6539,141 @@ BarWidget {
             visible: root.artUrl !== ""
           }
 
-          // No cover: the source's icon (headphones for a cliamp radio
-          // channel, a radio for a station), big enough to fill the sleeve.
-          Label {
-            anchors.centerIn: parent
+          // No cover (live radio, cliamp channels, or empty): atmospheric
+          // audio-reactive radio-wave rings, subtle spectrum strip, and icon.
+          Item {
+            anchors.fill: parent
             visible: root.artUrl === ""
-            text: root.playingSource !== "" ? root.sourceIcon(root.playingSource) : "󰎈"
-            font.pixelSize: Math.max(Style.font.displayLarge, Math.round(Math.min(parent.width, parent.height) * 0.42))
-            opacity: 0.4
+
+            // Soft radial accent glow behind the icon.
+            Rectangle {
+              id: radioGlow
+              anchors.centerIn: parent
+              width: parent.width * (0.58 + root.smoothBass * 0.16)
+              height: width
+              radius: width / 2
+              color: root.themeAccent
+              visible: false
+            }
+            MultiEffect {
+              anchors.fill: radioGlow
+              source: radioGlow
+              blurEnabled: true
+              blur: 1.0
+              blurMax: 56
+              opacity: root.isPlaying ? (0.16 + root.smoothBass * 0.18) : 0.08
+              Behavior on opacity { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+            }
+
+            // Concentric audio-reactive wave rings.
+            Repeater {
+              model: 3
+              Rectangle {
+                required property int index
+                anchors.centerIn: parent
+                readonly property real lvl: (root.isPlaying && !Style.reduceMotion) ? root.barLevel(index * 2) : 0
+                readonly property real baseFrac: 0.44 + index * 0.19
+                width: parent.width * (baseFrac + lvl * (0.06 + index * 0.02))
+                height: width
+                radius: width / 2
+                color: "transparent"
+                border.width: Math.max(1, Style.space(1.5))
+                border.color: root.themeAccent
+                opacity: root.isPlaying
+                  ? Math.max(0.06, (0.28 - index * 0.06) + lvl * 0.28)
+                  : (0.12 - index * 0.03)
+                Behavior on width { NumberAnimation { duration: Style.duration(root.barAnimMs + 30); easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: Style.duration(root.barAnimMs + 30); easing.type: Easing.OutCubic } }
+              }
+            }
+
+            // Center source icon, gently pulsing with bass when playing.
+            Label {
+              anchors.centerIn: parent
+              text: root.playingSource !== "" ? root.sourceIcon(root.playingSource) : "󰎈"
+              font.pixelSize: Math.max(Style.font.displayLarge, Math.round(Math.min(parent.width, parent.height) * 0.34))
+              color: root.isPlaying ? root.themeFg : root.plainFg
+              opacity: root.isPlaying ? 0.85 : 0.42
+              scale: 1.0 + root.smoothBass * 0.05
+              Behavior on opacity { NumberAnimation { duration: Style.duration(220) } }
+            }
+
+            // Subtle audio-reactive spectrum strip along the bottom edge.
+            Row {
+              anchors.horizontalCenter: parent.horizontalCenter
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: Style.space(14)
+              spacing: Style.space(4)
+              opacity: root.isPlaying ? 0.65 : 0.18
+              Behavior on opacity { NumberAnimation { duration: Style.duration(240) } }
+
+              Repeater {
+                model: 9
+                Item {
+                  required property int index
+                  width: Math.max(3, Style.space(4))
+                  height: Style.space(22)
+                  Rectangle {
+                    anchors.bottom: parent.bottom
+                    width: parent.width
+                    radius: width / 2
+                    color: root.themeAccent
+                    // Symmetric distribution across the 6 averaged spectrum buckets.
+                    readonly property int bucket: Math.min(root.visBars - 1, Math.abs(index - 4))
+                    readonly property real lvl: (root.isPlaying && !Style.reduceMotion) ? root.barLevel(bucket) : 0
+                    height: Math.max(Style.space(3), Math.round(parent.height * (0.14 + lvl * 0.86)))
+                    Behavior on height { NumberAnimation { duration: Style.duration(root.barAnimMs); easing.type: Easing.OutCubic } }
+                  }
+                }
+              }
+            }
+          }
+
+          // Specular diagonal sheen that glides across the sleeve on hover.
+          Rectangle {
+            width: parent.width * 1.5
+            height: parent.height * 0.42
+            x: (parent.width - width) / 2 + sleeveFront.tiltX * parent.width * 0.16
+            y: (parent.height - height) / 2 + sleeveFront.tiltY * parent.height * 0.16
+            rotation: -28
+            opacity: sleeveFront.tiltActive ? 1 : 0
+            visible: opacity > 0.005
+            Behavior on opacity { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            Behavior on x { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            Behavior on y { NumberAnimation { duration: Style.duration(180); easing.type: Easing.OutCubic } }
+            gradient: Gradient {
+              GradientStop { position: 0.0; color: "transparent" }
+              GradientStop { position: 0.5; color: Qt.rgba(1, 1, 1, root.lightUi ? 0.18 : 0.11) }
+              GradientStop { position: 1.0; color: "transparent" }
+            }
+          }
+
+          // Subtle 1px inner hairline border so dark covers separate cleanly
+          // from dark backgrounds.
+          Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.width: 1
+            border.color: root.lightUi ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.13)
           }
 
           MouseArea {
+            id: frontMouse
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: root.canFlip ? Qt.PointingHandCursor : Qt.ArrowCursor
-            enabled: !root.flipped && root.canFlip
-            onClicked: root.toggleFlip()
+            enabled: !root.flipped
+            onPositionChanged: function(mouse) {
+              if (width <= 0 || height <= 0) return
+              sleeveFront.tiltX = Math.max(-1, Math.min(1, (mouse.x / width) * 2 - 1))
+              sleeveFront.tiltY = Math.max(-1, Math.min(1, (mouse.y / height) * 2 - 1))
+            }
+            onExited: {
+              sleeveFront.tiltX = 0
+              sleeveFront.tiltY = 0
+            }
+            onClicked: if (root.canFlip) root.toggleFlip()
           }
         }
 
@@ -5644,16 +6792,29 @@ BarWidget {
                     opacity: root.backCursor === row.index ? 0.22 : (!row.current && rowMouse.containsMouse ? 0.08 : 0)
                   }
 
-                  Label {
+                  Item {
                     id: num
                     anchors.left: parent.left
                     anchors.leftMargin: Style.space(4)
                     anchors.verticalCenter: parent.verticalCenter
                     width: root.numColumn(root.backTracks, "track_number")
-                    text: row.current ? (root.isPlaying ? "▶" : "❚❚") : String(row.modelData.track_number || row.index + 1)
-                    font.pixelSize: Style.font.caption
-                    color: row.current ? root.themeAccent : root.themeFg
-                    opacity: row.current ? 1 : 0.5
+                    height: Style.space(14)
+
+                    Label {
+                      anchors.fill: parent
+                      verticalAlignment: Text.AlignVCenter
+                      visible: !(row.current && root.isPlaying)
+                      text: row.current ? "❚❚" : String(row.modelData.track_number || row.index + 1)
+                      font.pixelSize: Style.font.caption
+                      color: row.current ? root.themeAccent : root.themeFg
+                      opacity: row.current ? 1 : 0.5
+                    }
+                    MiniEq {
+                      anchors.left: parent.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      visible: row.current && root.isPlaying
+                      barColor: root.themeAccent
+                    }
                   }
                   HoverHandler { id: rowHover }
                   ScrollLabel {
@@ -5672,7 +6833,7 @@ BarWidget {
                     anchors.right: parent.right
                     anchors.rightMargin: Style.space(4)
                     anchors.verticalCenter: parent.verticalCenter
-                    text: row.modelData.duration_secs > 0 ? root.clock(row.modelData.duration_secs) : ""
+                    text: row.modelData.duration > 0 ? root.clock(row.modelData.duration) : ""
                     font.pixelSize: Style.font.caption
                     opacity: rowAdd.visible ? 0 : 0.5
                   }
@@ -5705,7 +6866,7 @@ BarWidget {
               text: {
                 if (root.backState !== "ready") return ""
                 var secs = 0
-                for (var i = 0; i < root.backTracks.length; i++) secs += root.backTracks[i].duration_secs
+                for (var i = 0; i < root.backTracks.length; i++) secs += root.backTracks[i].duration
                 var n = root.backTracks.length
                 if (root.backProvider === "podcast") return n + (n === 1 ? " episode" : " latest episodes")
                 return n + (n === 1 ? " track · " : " tracks · ") + Math.round(secs / 60) + " min"
@@ -5729,6 +6890,7 @@ BarWidget {
             NumberAnimation { duration: Style.duration(560 * root.flipSlowmo); easing.type: Easing.OutBack; easing.overshoot: 1.15 }
           }
         }
+      }
       }
 
       }
@@ -5822,23 +6984,105 @@ BarWidget {
         spacing: Style.space(2)
         visible: root.hasTrack && root.duration > 0 && !root.isLive
 
-        PanelSlider {
+        Item {
+          id: progressWrap
           width: parent.width
-          bar: root.bar
-          minimum: 0
-          maximum: Math.max(1, root.duration)
-          step: 1
-          value: root.position
-          trackColor: root.fgFill(Style.selectedFillAlpha)
-          fillColor: root.themeSpot
-          knobColor: root.themeFg
-          enabled: !!root.player && root.player.canSeek
-          onReleased: function(v) {
-            if (!root.player) return
-            root.player.position = v
-            root.position = v
-            root.positionAt = Date.now()
-            refreshSoon.restart()
+          height: progressSlider.implicitHeight
+          z: progressSlider.dragging ? 2 : 0
+
+          // Soft ambient glow behind the active progress fill.
+          Item {
+            id: progressGlowBox
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.leftMargin: progressSlider.knobSize / 2
+            width: Math.max(0, (parent.width - progressSlider.knobSize) * progressSlider.progress)
+            height: progressSlider.trackHeight + Style.space(4)
+            visible: false
+            Rectangle {
+              anchors.fill: parent
+              radius: height / 2
+              color: root.themeSpot
+            }
+          }
+          MultiEffect {
+            anchors.fill: progressGlowBox
+            source: progressGlowBox
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 24
+            opacity: progressSlider.dragging ? 0.75 : (progressSlider._hot ? 0.55 : (root.lightUi ? 0.22 : 0.38))
+            visible: progressGlowBox.width > 1
+            Behavior on opacity { NumberAnimation { duration: Style.duration(150); easing.type: Easing.OutCubic } }
+          }
+
+          PanelSlider {
+            id: progressSlider
+            anchors.fill: parent
+            bar: root.bar
+            minimum: 0
+            maximum: Math.max(1, root.duration)
+            step: 1
+            value: root.position
+            trackColor: root.fgFill(Style.selectedFillAlpha)
+            fillColor: root.themeSpot
+            knobColor: root.themeFg
+            enabled: !!root.player && root.player.canSeek
+            onReleased: function(v) {
+              if (!root.player) return
+              root.player.position = v
+              root.position = v
+              root.positionAt = Date.now()
+              root.updateChapter()
+              refreshSoon.restart()
+            }
+          }
+
+          // Chapter boundary ticks along the progress track.
+          Repeater {
+            model: root.hasChapters && root.duration > 0 ? root.chapters : []
+            delegate: Rectangle {
+              required property var modelData
+              readonly property real frac: root.duration > 0 ? modelData.start / root.duration : 0
+              visible: frac > 0.005 && frac < 0.995
+              x: progressSlider.trackX(frac) - width / 2
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.max(2, Math.round(Style.space(2)))
+              height: progressSlider.trackHeight + Style.space(2)
+              radius: 1
+              color: root.themeBottom
+              opacity: 0.72
+            }
+          }
+
+          // Floating timestamp (and chapter title) pill above the thumb while scrubbing.
+          Rectangle {
+            id: scrubPill
+            readonly property real thumbX: progressSlider.trackX(progressSlider.progress)
+            readonly property int scrubChapterIdx: root.hasChapters ? root.chapterAt(progressSlider.liveValue) : -1
+            readonly property string scrubChapter: scrubChapterIdx >= 0 && scrubChapterIdx < root.chapters.length
+              ? root.chapters[scrubChapterIdx].title : ""
+            x: Math.max(0, Math.min(parent.width - width, thumbX - width / 2))
+            y: -height - Style.space(4)
+            width: Math.min(parent.width, scrubText.implicitWidth + Style.space(12))
+            height: scrubText.implicitHeight + Style.space(4)
+            radius: height / 2
+            color: root.themeFg
+            opacity: progressSlider.dragging ? 1 : 0
+            scale: progressSlider.dragging ? 1 : 0.92
+            visible: opacity > 0.01
+            Behavior on opacity { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+            Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+
+            Label {
+              id: scrubText
+              anchors.centerIn: parent
+              width: Math.min(implicitWidth, parent.width - Style.space(12))
+              text: root.clock(progressSlider.liveValue) + (scrubPill.scrubChapter !== "" ? " · " + scrubPill.scrubChapter : "")
+              color: root.themeBottom
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
           }
         }
 
@@ -5848,9 +7092,9 @@ BarWidget {
           Label {
             id: elapsed
             anchors.left: parent.left
-            text: root.clock(root.position)
+            text: root.clock(progressSlider.dragging ? progressSlider.liveValue : root.position)
             font.pixelSize: Style.font.caption
-            opacity: 0.6
+            opacity: progressSlider.dragging ? 0.95 : 0.6
           }
           Label {
             anchors.right: parent.right
@@ -5873,12 +7117,65 @@ BarWidget {
         visible: root.hasTrack
         clip: true
 
-        // Click for all of the lyrics.
+        // Click for all of the lyrics, or all of the podcast's chapters.
         MouseArea {
+          id: lyricBoxMouse
           anchors.fill: parent
-          enabled: root.lyrics.length > 0
+          hoverEnabled: true
+          enabled: root.lyrics.length > 0 || root.hasChapters
           cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-          onClicked: root.lyricsOpen = true
+          onClicked: {
+            if (root.hasChapters) root.chaptersOpen = true
+            else if (root.lyrics.length > 0) root.lyricsOpen = true
+          }
+        }
+
+        // Podcast chapter strip: takes the lyric box's place when chapters are
+        // available, keeping the dropdown height steady.
+        Rectangle {
+          anchors.fill: parent
+          visible: root.hasChapters
+          radius: Style.space(6)
+          color: lyricBoxMouse.containsMouse ? root.fgFill(0.11) : root.fgFill(0.05)
+          Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+
+          Row {
+            anchors.fill: parent
+            anchors.leftMargin: Style.space(10)
+            anchors.rightMargin: Style.space(10)
+            spacing: Style.space(8)
+
+            Label {
+              id: chBadge
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.chapterIndex >= 0 ? (root.chapterIndex + 1) + "/" + root.chapters.length : "Ch"
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              color: root.themed ? root.themeAccent : root.themeFg
+              opacity: 0.9
+            }
+
+            Label {
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.max(0, parent.width - chBadge.width - chChevron.width - parent.spacing * 2)
+              text: root.chapterTitle !== "" ? root.chapterTitle : "Chapters"
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              wrapMode: Text.WordWrap
+              maximumLineCount: 2
+              lineHeight: 1.15
+              opacity: 0.9
+            }
+
+            Label {
+              id: chChevron
+              anchors.verticalCenter: parent.verticalCenter
+              text: "󰲸"
+              font.pixelSize: Style.font.body
+              opacity: lyricBoxMouse.containsMouse ? 0.9 : 0.55
+              Behavior on opacity { NumberAnimation { duration: Style.duration(140) } }
+            }
+          }
         }
 
         readonly property string line: root.lyricLine !== "" ? root.lyricLine : "♪"
@@ -5910,8 +7207,8 @@ BarWidget {
         onLineChanged: swap()
         Component.onCompleted: lineA.text = line
 
-        LyricSlot { id: lineA; width: lyricBox.width; height: lyricBox.height }
-        LyricSlot { id: lineB; width: lyricBox.width; height: lyricBox.height; opacity: 0 }
+        LyricSlot { id: lineA; visible: !root.hasChapters; width: lyricBox.width; height: lyricBox.height }
+        LyricSlot { id: lineB; visible: !root.hasChapters; width: lyricBox.width; height: lyricBox.height; opacity: 0 }
 
         ParallelAnimation {
           id: lyricOut
@@ -5967,34 +7264,85 @@ BarWidget {
           anchors.verticalCenter: parent.verticalCenter
           iconText: "󰒮"
           iconSize: Math.round(Style.font.icon * 1.2)
+          tooltipText: root.hasChapters ? "Previous chapter (P)" : ""
           foreground: root.themeFg
           accent: root.themeAccent
-          enabled: !!root.player && root.player.canGoPrevious
+          enabled: root.hasChapters || (!!root.player && root.player.canGoPrevious)
           opacity: enabled ? 1 : 0.4
-          onClicked: { root.player.previous(); refreshSoon.restart() }
+          onClicked: {
+            if (root.hasChapters) root.prevChapter()
+            else { root.player.previous(); refreshSoon.restart() }
+          }
         }
 
-        DropButton {
+        // Hero Play/Pause circular pill anchoring the transport row.
+        Item {
+          id: playHero
           anchors.verticalCenter: parent.verticalCenter
-          iconText: root.isPlaying ? "󰏤" : "󰐊"
-          iconSize: Math.round(Style.font.iconLarge * 1.2)
-          horizontalPadding: Style.spacing.panelGap
-          foreground: root.themeFg
-          accent: root.themeAccent
-          enabled: !!root.player && root.player.canTogglePlaying
-          opacity: enabled ? 1 : 0.4
-          onClicked: { root.player.togglePlaying(); refreshSoon.restart() }
+          width: Style.space(42)
+          height: width
+          readonly property bool canToggle: !!root.player && root.player.canTogglePlaying
+          opacity: canToggle ? 1 : 0.4
+
+          Rectangle {
+            id: playGlowSrc
+            anchors.fill: parent
+            radius: width / 2
+            color: root.themed ? root.themeAccent : root.themeFg
+            visible: false
+          }
+          MultiEffect {
+            anchors.fill: playGlowSrc
+            source: playGlowSrc
+            blurEnabled: true
+            blur: 1.0
+            blurMax: 24
+            opacity: playMouse.containsMouse && playHero.canToggle ? (root.lightUi ? 0.25 : 0.42) : (root.lightUi ? 0.10 : 0.18)
+            Behavior on opacity { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+          }
+
+          Rectangle {
+            anchors.fill: parent
+            radius: width / 2
+            color: root.themeFg
+            scale: !playHero.canToggle ? 1.0 : playMouse.pressed ? 0.92 : playMouse.containsMouse ? 1.06 : 1.0
+            Behavior on color { ColorAnimation { duration: Style.duration(250) } }
+            Behavior on scale { NumberAnimation { duration: Style.duration(130); easing.type: Easing.OutCubic } }
+
+            Label {
+              anchors.centerIn: parent
+              // Slight optical centering for the play triangle.
+              anchors.horizontalCenterOffset: root.isPlaying ? 0 : Style.space(1)
+              text: root.isPlaying ? "󰏤" : "󰐊"
+              font.pixelSize: Math.round(Style.font.iconLarge * 1.15)
+              color: root.themeBottom
+            }
+          }
+
+          MouseArea {
+            id: playMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: playHero.canToggle
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: { root.player.togglePlaying(); refreshSoon.restart() }
+          }
         }
 
         DropButton {
           anchors.verticalCenter: parent.verticalCenter
           iconText: "󰒭"
           iconSize: Math.round(Style.font.icon * 1.2)
+          tooltipText: root.hasChapters ? "Next chapter (N)" : ""
           foreground: root.themeFg
           accent: root.themeAccent
-          enabled: !!root.player && root.player.canGoNext
+          enabled: (root.hasChapters && root.chapterIndex + 1 < root.chapters.length)
+            || (!!root.player && root.player.canGoNext)
           opacity: enabled ? 1 : 0.4
-          onClicked: { root.player.next(); refreshSoon.restart() }
+          onClicked: {
+            if (root.hasChapters) root.nextChapter()
+            else { root.player.next(); refreshSoon.restart() }
+          }
         }
 
         DropButton {
@@ -6220,7 +7568,7 @@ BarWidget {
       anchors.fill: column
       z: 2
       clip: true
-      visible: root.lyricsShown > 0 && !root.searchOpen
+      visible: root.lyricsShown > 0
 
     Item {
       id: lyricsView
@@ -6412,6 +7760,221 @@ BarWidget {
 
     }
 
+    // Podcast chapters: takes over the whole dropdown, highlighting the active
+    // chapter with its progress. Click a chapter (or press Enter) to jump there.
+    Item {
+      id: chaptersClip
+      anchors.fill: column
+      z: 2
+      clip: true
+      visible: root.chaptersShown > 0
+
+      Item {
+        id: chaptersView
+        width: chaptersClip.width
+        height: chaptersClip.height
+        y: (1 - root.chaptersShown) * height
+
+        Item {
+          id: chaptersHead
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          height: Math.max(chaptersClose.implicitHeight, chaptersTitleCol.implicitHeight)
+
+          Column {
+            id: chaptersTitleCol
+            anchors.left: parent.left
+            anchors.right: chaptersClose.left
+            anchors.rightMargin: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(1)
+
+            Label {
+              text: root.chapters.length > 0 && root.chapterIndex >= 0
+                ? "Chapters · " + (root.chapterIndex + 1) + " of " + root.chapters.length
+                : "Chapters"
+              font.pixelSize: Style.font.caption
+              font.capitalization: Font.AllUppercase
+              font.letterSpacing: 1.5
+              opacity: 0.6
+            }
+            Label {
+              width: parent.width
+              text: root.title + (root.artist ? " · " + root.artist : "")
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+          }
+
+          DropButton {
+            id: chaptersClose
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "󰅖"
+            iconSize: Math.round(Style.font.icon * 1.2)
+            tooltipText: "Close chapters"
+            foreground: root.themeFg
+            accent: root.themeAccent
+            onClicked: root.chaptersOpen = false
+          }
+        }
+
+        Label {
+          anchors.centerIn: chaptersList
+          visible: root.chapters.length === 0
+          text: chaptersProc.running ? "Looking for chapters…" : "No chapters for this episode"
+          color: root.themeFg
+          opacity: 0.6
+        }
+
+        ListView {
+          id: chaptersList
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: chaptersHead.bottom
+          anchors.topMargin: Style.space(10)
+          anchors.bottom: parent.bottom
+          clip: true
+          spacing: Style.space(4)
+          model: root.chapters
+          boundsBehavior: Flickable.StopAtBounds
+
+          onVisibleChanged: if (visible && root.chapterIndex >= 0) {
+            positionViewAtIndex(root.chapterIndex, ListView.Center)
+          }
+
+          delegate: Item {
+            id: crow
+            required property var modelData
+            required property int index
+            readonly property bool current: index === root.chapterIndex
+            readonly property bool kbOn: index === root.chapterCursor
+            readonly property real chapDur: modelData.end > modelData.start ? modelData.end - modelData.start : 0
+            readonly property real chapProg: current && chapDur > 0
+              ? Math.max(0, Math.min(1, (root.position - modelData.start) / chapDur)) : 0
+            width: chaptersList.width
+            height: Math.max(Style.space(40), ctextCol.implicitHeight + Style.space(14))
+
+            Rectangle {
+              anchors.fill: parent
+              radius: Style.space(6)
+              color: crow.current
+                ? root.fgFill(0.13)
+                : (crow.kbOn || cmouse.containsMouse ? root.fgFill(0.08) : "transparent")
+              border.width: crow.kbOn ? 1 : 0
+              border.color: root.themed ? root.themeAccent : root.themeFg
+              Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+
+              // Subtle progress bar along the bottom edge of the active chapter.
+              Rectangle {
+                visible: crow.current && crow.chapProg > 0
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                height: Style.space(2)
+                width: Math.max(Style.space(4), parent.width * crow.chapProg)
+                radius: 1
+                color: root.themed ? root.themeAccent : root.themeFg
+                opacity: 0.75
+              }
+            }
+
+            Row {
+              anchors.fill: parent
+              anchors.leftMargin: Style.space(8)
+              anchors.rightMargin: Style.space(8)
+              spacing: Style.space(8)
+
+              // Chapter number, or play indicator on the current chapter.
+              Label {
+                id: cnum
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(20)
+                horizontalAlignment: Text.AlignHCenter
+                text: crow.current ? "󰐊" : String(crow.index + 1)
+                font.pixelSize: crow.current ? Style.font.body : Style.font.caption
+                font.bold: crow.current
+                color: crow.current && root.themed ? root.themeAccent : root.themeFg
+                opacity: crow.current ? 1 : 0.45
+              }
+
+              // Optional per-chapter artwork (Podcasting 2.0 / Podlove).
+              Rectangle {
+                id: cimgBox
+                visible: crow.modelData.img !== ""
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(28)
+                height: width
+                radius: Style.space(4)
+                color: root.fgFill(0.08)
+                clip: true
+
+                Image {
+                  anchors.fill: parent
+                  source: crow.modelData.img
+                  fillMode: Image.PreserveAspectCrop
+                  asynchronous: true
+                  cache: true
+                }
+              }
+
+              Column {
+                id: ctextCol
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(0, parent.width - cnum.width - ctimeCol.width - parent.spacing * 2
+                  - (cimgBox.visible ? cimgBox.width + parent.spacing : 0))
+                spacing: Style.space(1)
+
+                Label {
+                  width: parent.width
+                  text: crow.modelData.title
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: crow.current
+                  wrapMode: Text.WordWrap
+                  maximumLineCount: 2
+                  lineHeight: 1.18
+                  opacity: crow.current ? 1 : (crow.index < root.chapterIndex ? 0.55 : 0.85)
+                }
+              }
+
+              Column {
+                id: ctimeCol
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.max(cstartLbl.implicitWidth, cdurLbl.implicitWidth)
+                spacing: Style.space(1)
+
+                Label {
+                  id: cstartLbl
+                  anchors.right: parent.right
+                  text: root.clock(crow.modelData.start)
+                  font.pixelSize: Style.font.caption
+                  font.bold: crow.current
+                  opacity: crow.current ? 0.95 : 0.6
+                }
+                Label {
+                  id: cdurLbl
+                  anchors.right: parent.right
+                  visible: crow.chapDur > 0
+                  text: root.clock(crow.chapDur)
+                  font.pixelSize: Style.font.caption
+                  opacity: 0.4
+                }
+              }
+            }
+
+            MouseArea {
+              id: cmouse
+              anchors.fill: parent
+              hoverEnabled: true
+              enabled: !!root.player && root.player.canSeek
+              cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+              onClicked: root.seekTo(crow.modelData.start)
+            }
+          }
+        }
+      }
+    }
+
     // The queue, and the library: two pages of one sheet, which slides up
     // over the dropdown like the others.
     Item {
@@ -6419,7 +7982,7 @@ BarWidget {
       anchors.fill: column
       z: 2
       clip: true
-      visible: root.listsShown > 0 && !root.searchOpen
+      visible: root.listsShown > 0
 
       Item {
         width: listsClip.width
@@ -6475,57 +8038,46 @@ BarWidget {
           }
         }
 
-        // Whose library: the wheel (or Tab) goes through the sources.
-        SourceBar {
-          id: listsBar
+        // Single-row browse header: source pill on the left (opens the
+        // source popover), compact Import / Queue / Close on the right.
+        Item {
+          id: browseHeader
           anchors.left: parent.left
           anchors.right: parent.right
           anchors.top: parent.top
           visible: root.listsTab === "playlists"
-          height: visible ? implicitHeight : 0
-          title: "Library"
-          model: root.shownSources
-          current: root.pickedSource
-          onPicked: function(key) { root.pickedSource = key }
-          onClosed: root.listsOpen = false
-        }
+          height: visible ? Math.max(sourcePill.implicitHeight, browseClose.implicitHeight) : 0
 
-        // The library's own line: what it lists, and the way to the queue.
-        Item {
-          id: listsHead
-          anchors.left: parent.left
-          anchors.right: parent.right
-          anchors.top: root.listsTab === "queue" ? queueBar.bottom : listsBar.bottom
-          anchors.topMargin: visible ? Style.space(6) : 0
-          visible: root.listsTab === "playlists"
-          height: visible ? Math.max(listsLabel.implicitHeight, queueJump.implicitHeight) : 0
-
-          Label {
-            id: listsLabel
-            anchors.left: parent.left
-            anchors.right: importButton.visible ? importButton.left : queueJump.left
-            anchors.rightMargin: Style.space(6)
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.libraryLabel
-            font.pixelSize: Style.font.body
-            font.bold: true
-            color: root.themed ? root.themeAccent2 : root.themeFg
-          }
           DropButton {
-            id: queueJump
-            anchors.right: parent.right
+            id: sourcePill
+            anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            iconText: "󰲸"
-            text: "Queue"
-            tooltipText: "The queue (Q)"
-            fontSize: Style.font.caption
+            iconText: root.sourceIcon(root.pickedSource)
+            text: root.sourceName(root.pickedSource) + (root.sourcePopoverOpen ? " ▴" : " ▾")
+            tooltipText: "Switch source (Ctrl+P, Tab, 1–9)"
+            fontSize: Style.font.bodySmall
             iconSize: Style.font.body
-            horizontalPadding: Style.space(7)
-            verticalPadding: Style.space(2)
+            horizontalPadding: Style.space(8)
+            verticalPadding: Style.space(3)
             bordered: true
+            lit: root.sourcePopoverOpen
             foreground: root.themeFg
             accent: root.themeAccent
-            onClicked: root.listsTab = "queue"
+            onClicked: root.sourcePopoverOpen ? root.closeSourcePopover() : root.openSourcePopover(false)
+
+            // Scroll over the pill to step through sources.
+            MouseArea {
+              anchors.fill: parent
+              acceptedButtons: Qt.NoButton
+              property real turned: 0
+              onWheel: function(w) {
+                turned += w.angleDelta.y !== 0 ? w.angleDelta.y : -w.angleDelta.x
+                var steps = turned > 0 ? Math.floor(turned / 120) : Math.ceil(turned / 120)
+                if (steps === 0) return
+                turned -= steps * 120
+                root.cycleSource(root.shownSources, root.pickedSource, steps > 0 ? -1 : 1)
+              }
+            }
           }
 
           // Podcasts: bring subscriptions over from another app.
@@ -6534,14 +8086,12 @@ BarWidget {
             anchors.right: queueJump.left
             anchors.rightMargin: Style.space(4)
             anchors.verticalCenter: parent.verticalCenter
-            visible: root.pickedSource === "podcast" && !root.openPlaylist
+            visible: root.pickedSource === "podcast" && !root.openPlaylist && !root.searchMode
             iconText: String.fromCodePoint(0xF0220)
-            text: "Import"
-            tooltipText: "Import podcasts from another app's OPML export (Ctrl+O)"
-            fontSize: Style.font.caption
+            tooltipText: "Import podcasts from OPML (Ctrl+O)"
             iconSize: Style.font.body
-            horizontalPadding: Style.space(7)
-            verticalPadding: Style.space(2)
+            horizontalPadding: Style.space(6)
+            verticalPadding: Style.space(3)
             bordered: true
             enabled: !root.importBusy
             opacity: enabled ? 1 : 0.5
@@ -6549,12 +8099,270 @@ BarWidget {
             accent: root.themeAccent
             onClicked: root.startImport()
           }
+
+          DropButton {
+            id: queueJump
+            anchors.right: browseClose.left
+            anchors.rightMargin: Style.space(4)
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "󰲸"
+            tooltipText: "Queue (Q)"
+            iconSize: Style.font.body
+            horizontalPadding: Style.space(6)
+            verticalPadding: Style.space(3)
+            bordered: true
+            foreground: root.themeFg
+            accent: root.themeAccent
+            onClicked: root.listsTab = "queue"
+          }
+
+          DropButton {
+            id: browseClose
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "󰅖"
+            iconSize: Math.round(Style.font.icon * 1.2)
+            tooltipText: "Close"
+            foreground: root.themeFg
+            accent: root.themeAccent
+            onClicked: root.listsOpen = false
+          }
+        }
+
+        // Unified omnibar: empty shows the source's library; typing searches
+        // the source (or filters locally for non-searchable sources).
+        Item {
+          id: omnibar
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: browseHeader.bottom
+          anchors.topMargin: visible ? Style.space(6) : 0
+          visible: root.listsTab === "playlists" && !root.openPlaylist
+          height: visible ? searchField.implicitHeight : 0
+
+          TextField {
+            id: searchField
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            rightPadding: searchClear.visible ? Style.space(26) : Style.space(8)
+            placeholderText: root.searchPlaceholder
+            foreground: root.themeFg
+            accent: root.themeAccent
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.body
+            onTextChanged: {
+              root.searchQuery = text
+              root.browseAlbum = null
+              root.browseArtist = null
+              root.listCursor = -1
+            }
+            onAccepted: {
+              if (!root.currentSourceSearchable) {
+                if (root.visiblePlaylists.length > 0) root.activateListRow(0)
+                return
+              }
+              if (root.browseAlbum || root.browseArtist) {
+                root.searchCursor = root.stepSearchCursor(1)
+                if (root.searchCursor >= 0) escCatcher.forceActiveFocus()
+                return
+              }
+              if (root.searchState !== "ready" || searchDebounce.running) return
+              if (root.searchSongs.length > 0) {
+                root.playNow(root.searchSongs[0])
+                root.finishSearch()
+              } else if (root.searchAlbums.length > 0) {
+                root.openBrowse(root.searchAlbums[0])
+              }
+            }
+            Keys.onTabPressed: function(event) {
+              root.cycleSource(root.shownSources, root.pickedSource, (event.modifiers & Qt.ShiftModifier) ? -1 : 1)
+              event.accepted = true
+            }
+            Keys.onBacktabPressed: function(event) {
+              root.cycleSource(root.shownSources, root.pickedSource, -1)
+              event.accepted = true
+            }
+            Keys.onEscapePressed: function(event) {
+              root.goBack()
+              if (!root.listsOpen || !root.searchMode) escCatcher.forceActiveFocus()
+              event.accepted = true
+            }
+            Keys.onPressed: function(event) {
+              var ctrl = !!(event.modifiers & Qt.ControlModifier)
+              var alt = !!(event.modifiers & Qt.AltModifier)
+              var shift = !!(event.modifiers & Qt.ShiftModifier)
+              if (event.text === "/" && !ctrl && searchField.text === "") {
+                root.listsOpen = false
+                escCatcher.forceActiveFocus()
+                event.accepted = true
+              } else if (ctrl && event.key === Qt.Key_P) {
+                if (!event.isAutoRepeat) root.openSourcePopover(false)
+                event.accepted = true
+              } else if (ctrl && event.key === Qt.Key_E) {
+                if (!event.isAutoRepeat) root.openSourcePopover(true)
+                event.accepted = true
+              } else if (ctrl && event.key === Qt.Key_Q) {
+                if (!event.isAutoRepeat) { root.listsTab = "queue"; escCatcher.forceActiveFocus() }
+                event.accepted = true
+              } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && alt && !ctrl && !shift) {
+                if (!event.isAutoRepeat) root.pickSourceNumber(event.key - Qt.Key_0)
+                event.accepted = true
+              } else if (ctrl && event.key === Qt.Key_S && root.openShowFeed !== "") {
+                if (!event.isAutoRepeat) root.toggleSubscribe(root.openShowFeed)
+                event.accepted = true
+              }
+            }
+            Keys.onDownPressed: function(event) {
+              if (root.searchMode) {
+                root.searchCursor = root.stepSearchCursor(1)
+                if (root.searchCursor >= 0) escCatcher.forceActiveFocus()
+              } else if (root.activeListLength() > 0) {
+                root.listCursor = 0
+                escCatcher.forceActiveFocus()
+              }
+              event.accepted = true
+            }
+          }
+
+          // Clear button inside the omnibar when there is text.
+          Label {
+            id: searchClear
+            anchors.right: parent.right
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            visible: searchField.text !== ""
+            text: "󰅖"
+            font.pixelSize: Style.font.bodySmall
+            opacity: searchClearMouse.containsMouse ? 1 : 0.55
+            MouseArea {
+              id: searchClearMouse
+              anchors.fill: parent
+              anchors.margins: -Style.space(4)
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.closeSearch()
+                searchField.forceActiveFocus()
+              }
+            }
+          }
+        }
+
+        // Compact recent-search chips shown right under the empty focused
+        // omnibar so the library stays visible underneath.
+        Column {
+          id: recentStrip
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: omnibar.bottom
+          anchors.topMargin: visible ? Style.space(6) : 0
+          visible: root.showRecents
+          height: visible ? implicitHeight : 0
+          spacing: Style.space(4)
+
+          Item {
+            width: parent.width
+            height: Style.space(14)
+
+            Label {
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(2)
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Recent"
+              font.pixelSize: Style.font.caption
+              font.capitalization: Font.AllUppercase
+              font.letterSpacing: 1.4
+              color: root.themed ? root.themeAccent2 : root.themeFg
+              opacity: 0.75
+            }
+            Label {
+              anchors.right: parent.right
+              anchors.rightMargin: Style.space(2)
+              anchors.verticalCenter: parent.verticalCenter
+              text: "Clear"
+              font.pixelSize: Style.font.caption
+              opacity: clearRecent.containsMouse ? 1 : 0.5
+              MouseArea {
+                id: clearRecent
+                anchors.fill: parent
+                anchors.margins: -Style.space(4)
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: { root.clearRecents(); searchField.forceActiveFocus() }
+              }
+            }
+          }
+
+          Flow {
+            width: parent.width
+            spacing: Style.space(4)
+
+            Repeater {
+              model: root.showRecents ? root.shownRecents.slice(0, 6) : []
+
+              Rectangle {
+                id: rchip
+                required property var modelData
+                required property int index
+                width: Math.min(parent.width, rchipRow.implicitWidth + Style.space(12))
+                height: Style.space(22)
+                radius: Style.space(4)
+                color: Qt.rgba(root.themeAccent.r, root.themeAccent.g, root.themeAccent.b, rchipHover.hovered ? 0.2 : 0.1)
+                border.width: 1
+                border.color: Qt.rgba(root.themeAccent.r, root.themeAccent.g, root.themeAccent.b, rchipHover.hovered ? 0.45 : 0.2)
+
+                HoverHandler { id: rchipHover }
+
+                Row {
+                  id: rchipRow
+                  anchors.centerIn: parent
+                  spacing: Style.space(4)
+
+                  Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: rchip.modelData.q
+                    font.pixelSize: Style.font.caption
+                    maximumLineCount: 1
+                    width: Math.min(implicitWidth, recentStrip.width - Style.space(34))
+                  }
+                  Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: rchipHover.hovered
+                    text: "󰅖"
+                    font.pixelSize: Style.font.caption
+                    opacity: rchipDel.containsMouse ? 1 : 0.6
+                    MouseArea {
+                      id: rchipDel
+                      anchors.fill: parent
+                      anchors.margins: -Style.space(3)
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.forgetSearch(rchip.index)
+                    }
+                  }
+                }
+                MouseArea {
+                  anchors.left: parent.left
+                  anchors.top: parent.top
+                  anchors.bottom: parent.bottom
+                  anchors.right: parent.right
+                  anchors.rightMargin: rchipHover.hovered ? Style.space(18) : 0
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.useRecent(rchip.modelData.q)
+                }
+              }
+            }
+          }
         }
 
         Item {
           anchors.left: parent.left
           anchors.right: parent.right
-          anchors.top: listsHead.bottom
+          anchors.top: root.listsTab === "queue" ? queueBar.bottom
+            : recentStrip.visible ? recentStrip.bottom
+            : omnibar.visible ? omnibar.bottom
+            : browseHeader.bottom
           anchors.topMargin: Style.space(8)
           anchors.bottom: parent.bottom
 
@@ -6611,7 +8419,7 @@ BarWidget {
             // The library, grouped the way Spotify sorts it.
             Item {
               anchors.fill: parent
-              visible: !root.openPlaylist
+              visible: !root.openPlaylist && !root.searchMode
 
               // An OPML import: how far along, then how it went.
               Rectangle {
@@ -6691,15 +8499,284 @@ BarWidget {
                 anchors.centerIn: parent
                 width: parent.width * 0.86
                 source: root.pickedSource
+                visible: shown && !root.podLatestView
               }
 
-              Label {
+              // Podcasts root view: Latest episodes first, with a button at the
+              // top to open all subscribed shows.
+              Column {
+                id: podLatestCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.top: importBanner.visible ? importBanner.bottom : parent.top
+                anchors.topMargin: importBanner.visible ? Style.space(6) : 0
+                visible: root.podLatestView
+                spacing: Style.space(6)
+
+                // Open all subscribed shows (cover wall + top shows).
+                Item {
+                  id: allShowsRow
+                  width: parent.width
+                  height: Style.space(30)
+
+                  HoverHandler { id: allShowsHover }
+                  Rectangle {
+                    anchors.fill: parent
+                    radius: Style.space(4)
+                    color: root.themeAccent
+                    opacity: root.listCursor === 0 ? 0.22 : (allShowsHover.hovered ? 0.12 : 0.06)
+                  }
+                  Label {
+                    id: allShowsIcon
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.sourceIcon("podcast")
+                    font.pixelSize: Style.font.body
+                    color: root.themeAccent
+                  }
+                  Label {
+                    anchors.left: allShowsIcon.right
+                    anchors.leftMargin: Style.space(8)
+                    anchors.right: allShowsRight.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Your shows"
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                  Row {
+                    id: allShowsRight
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(6)
+
+                    Label {
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: String(Object.keys(root.podcastSubs).length)
+                      font.pixelSize: Style.font.caption
+                      opacity: 0.5
+                    }
+                    Label {
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "›"
+                      font.pixelSize: Style.font.body
+                      opacity: 0.5
+                    }
+                  }
+                  MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.podShowsOpen = true
+                  }
+                }
+
+                // Section label + loading spinner / refresh + Hide played toggle.
+                Item {
+                  id: latestToolbar
+                  width: parent.width
+                  height: Math.max(latestHeading.implicitHeight, latestHideBtn.implicitHeight)
+
+                  Row {
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(2)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(6)
+
+                    Label {
+                      id: latestHeading
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "Latest episodes"
+                      font.pixelSize: Style.font.caption
+                      font.capitalization: Font.AllUppercase
+                      font.letterSpacing: 1.5
+                      color: root.themed ? root.themeAccent2 : root.themeFg
+                      opacity: 0.8
+                    }
+                    Item {
+                      width: Style.space(14)
+                      height: Style.space(14)
+                      anchors.verticalCenter: parent.verticalCenter
+
+                      Label {
+                        id: latestSpinIcon
+                        anchors.centerIn: parent
+                        text: String.fromCodePoint(0xF0453)
+                        font.pixelSize: Style.font.caption
+                        color: root.latestLoading ? root.themeAccent : root.themeFg
+                        opacity: root.latestLoading ? 0.9 : (latestRefreshMouse.containsMouse ? 0.85 : 0.4)
+                        rotation: 0
+                        NumberAnimation on rotation {
+                          from: 0
+                          to: 360
+                          duration: Style.duration(900)
+                          loops: Animation.Infinite
+                          running: root.latestLoading && root.podLatestView && !Style.reduceMotion
+                          onRunningChanged: if (!running) latestSpinIcon.rotation = 0
+                        }
+                      }
+                      MouseArea {
+                        id: latestRefreshMouse
+                        anchors.fill: parent
+                        anchors.margins: -Style.space(4)
+                        hoverEnabled: true
+                        enabled: !root.latestLoading
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.loadLatest()
+                      }
+                    }
+                  }
+                  DropButton {
+                    id: latestHideBtn
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.latestState === "ready"
+                    horizontalPadding: Style.space(6)
+                    verticalPadding: Style.space(2)
+                    fontSize: Style.font.caption
+                    iconSize: Style.font.bodySmall
+                    bordered: true
+                    lit: root.podHidePlayed
+                    iconText: String.fromCodePoint(root.podHidePlayed ? 0xF0209 : 0xF0208)
+                    text: root.podHidePlayed ? "Played hidden" : "Hide played"
+                    onClicked: root.toggleHidePlayed()
+                  }
+                }
+
+                Item {
+                  width: parent.width
+                  height: podLatestCol.height - allShowsRow.height - latestToolbar.height - podLatestCol.spacing * 2
+
+                  Column {
+                    anchors.centerIn: parent
+                    width: parent.width - Style.space(20)
+                    visible: root.latestState !== "ready" || root.latestShown.length === 0
+                    spacing: Style.space(6)
+
+                    Label {
+                      id: latestEmptySpin
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      visible: root.latestState === "loading" || root.latestState === "idle"
+                      text: String.fromCodePoint(0xF0453)
+                      font.pixelSize: Style.font.subtitle
+                      color: root.themeAccent
+                      opacity: 0.85
+                      rotation: 0
+                      NumberAnimation on rotation {
+                        from: 0
+                        to: 360
+                        duration: Style.duration(900)
+                        loops: Animation.Infinite
+                        running: latestEmptySpin.visible && root.podLatestView && !Style.reduceMotion
+                        onRunningChanged: if (!running) latestEmptySpin.rotation = 0
+                      }
+                    }
+                    Label {
+                      width: parent.width
+                      horizontalAlignment: Text.AlignHCenter
+                      wrapMode: Text.WordWrap
+                      text: root.latestState === "loading" || root.latestState === "idle" ? "Checking your shows for new episodes…"
+                        : root.latestState === "error" ? "Couldn't read your shows"
+                        : root.latestEpisodes.length > 0 ? "All caught up. Show played to see them again."
+                        : "No episodes yet"
+                      font.pixelSize: Style.font.bodySmall
+                      opacity: 0.6
+                    }
+                  }
+
+                  ListView {
+                    id: latestList
+                    anchors.fill: parent
+                    visible: root.latestState === "ready" && root.latestShown.length > 0
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.latestShown
+
+                    delegate: SheetTrackRow {
+                      id: ltrow
+                      required property var modelData
+                      required property int index
+                      width: latestList.width
+                      track: modelData
+                      number: String(index + 1)
+                      numWidth: Style.space(58)
+                      current: modelData.path === root.currentPath
+                      cursor: index + 1 === root.listCursor
+                      queueAdd: true
+                      showArt: true
+                      art: root.episodeArt(modelData)
+                      onActivated: root.activateListRow(ltrow.index + 1)
+                    }
+                  }
+                }
+              }
+
+              // Back bar when viewing "Your shows" from Latest episodes.
+              Item {
+                id: showsBackBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: importBanner.visible ? importBanner.bottom : parent.top
+                anchors.topMargin: importBanner.visible ? Style.space(6) : 0
+                visible: !root.podLatestView && root.pickedSource === "podcast" && root.podShowsOpen && root.hasPodcastSubs
+                height: visible ? Style.space(26) : 0
+
+                DropButton {
+                  id: showsBackBtn
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  iconText: "󰁍"
+                  tooltipText: "Back to latest episodes"
+                  foreground: root.themeFg
+                  accent: root.themeAccent
+                  onClicked: root.podShowsOpen = false
+                }
+                Label {
+                  anchors.left: showsBackBtn.right
+                  anchors.leftMargin: Style.space(6)
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "Your shows"
+                  font.pixelSize: Style.font.body
+                  font.bold: true
+                  color: root.themed ? root.themeAccent2 : root.themeFg
+                }
+              }
+
+              Column {
                 anchors.centerIn: parent
-                visible: !librarySetup.shown && (root.playlistsState !== "ready" || root.playlists.length === 0)
-                text: root.playlistsState === "loading" || root.playlistsState === "idle" ? "Loading " + root.libraryLabel.toLowerCase() + "…"
-                  : root.playlistsState === "error" ? root.libraryLabel + " unavailable" : "No " + root.libraryLabel.toLowerCase()
-                font.pixelSize: Style.font.bodySmall
-                opacity: 0.6
+                width: parent.width - Style.space(20)
+                visible: !root.podLatestView && !librarySetup.shown && (root.playlistsState !== "ready" || root.visiblePlaylists.length === 0)
+                spacing: Style.space(6)
+
+                Label {
+                  id: playlistsSpin
+                  anchors.horizontalCenter: parent.horizontalCenter
+                  visible: root.playlistsState === "loading" || root.playlistsState === "idle"
+                  text: String.fromCodePoint(0xF0453)
+                  font.pixelSize: Style.font.subtitle
+                  color: root.themeAccent
+                  opacity: 0.85
+                  rotation: 0
+                  NumberAnimation on rotation {
+                    from: 0
+                    to: 360
+                    duration: Style.duration(900)
+                    loops: Animation.Infinite
+                    running: playlistsSpin.visible && root.listsOpen && root.listsTab === "playlists" && !root.searchMode && !root.openPlaylist && !Style.reduceMotion
+                    onRunningChanged: if (!running) playlistsSpin.rotation = 0
+                  }
+                }
+                Label {
+                  width: parent.width
+                  horizontalAlignment: Text.AlignHCenter
+                  wrapMode: Text.WordWrap
+                  text: root.playlistsState === "loading" || root.playlistsState === "idle" ? "Loading " + root.libraryLabel.toLowerCase() + "…"
+                    : root.playlistsState === "error" ? root.libraryLabel + " unavailable"
+                    : root.filterQuery !== "" ? "No matches" : "No " + root.libraryLabel.toLowerCase()
+                  font.pixelSize: Style.font.bodySmall
+                  opacity: 0.6
+                }
               }
 
               ListView {
@@ -6707,12 +8784,13 @@ BarWidget {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                anchors.top: importBanner.visible ? importBanner.bottom : parent.top
-                anchors.topMargin: importBanner.visible ? Style.space(6) : 0
-                visible: root.playlistsState === "ready" && root.playlists.length > 0
+                anchors.top: showsBackBar.visible ? showsBackBar.bottom
+                  : importBanner.visible ? importBanner.bottom : parent.top
+                anchors.topMargin: (showsBackBar.visible || importBanner.visible) ? Style.space(6) : 0
+                visible: !root.podLatestView && root.playlistsState === "ready" && root.visiblePlaylists.length > 0
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: root.podHead > 0 ? root.playlists.slice(root.podHead) : root.playlists
+                model: root.podHead > 0 && root.filterQuery === "" ? root.visiblePlaylists.slice(root.podHead) : root.visiblePlaylists
                 section.property: "section"
 
                 // The grid above the rows gets its height once its tiles
@@ -6751,53 +8829,6 @@ BarWidget {
                     color: root.themed ? root.themeAccent2 : root.themeFg
                     opacity: 0.8
                   }
-                  // Every show's newest episodes, as one list.
-                  Item {
-                    id: latestRow
-                    width: parent.width
-                    height: Style.space(30)
-                    visible: root.podGridStart > 0
-
-                    HoverHandler { id: latestHover }
-                    Rectangle {
-                      anchors.fill: parent
-                      radius: Style.space(4)
-                      color: root.themeAccent
-                      opacity: root.listCursor === 0 ? 0.22 : (latestHover.hovered ? 0.12 : 0.06)
-                    }
-                    Label {
-                      id: latestIcon
-                      anchors.left: parent.left
-                      anchors.leftMargin: Style.space(8)
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: String.fromCodePoint(0xF0394)
-                      font.pixelSize: Style.font.body
-                      color: root.themeAccent
-                    }
-                    Label {
-                      anchors.left: latestIcon.right
-                      anchors.leftMargin: Style.space(8)
-                      anchors.right: latestGo.left
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: "Latest episodes"
-                      font.pixelSize: Style.font.bodySmall
-                    }
-                    Label {
-                      id: latestGo
-                      anchors.right: parent.right
-                      anchors.rightMargin: Style.space(8)
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: "›"
-                      font.pixelSize: Style.font.body
-                      opacity: 0.5
-                    }
-                    MouseArea {
-                      anchors.fill: parent
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: root.openPlaylistTracks(root.latestEntry)
-                    }
-                  }
-                  Item { width: 1; height: Style.space(8); visible: latestRow.visible }
                   Grid {
                     id: podGridBox
                     columns: root.podGridCols
@@ -6848,12 +8879,15 @@ BarWidget {
                             opacity: status === Image.Ready ? 1 : 0
                             Behavior on opacity { NumberAnimation { duration: Style.duration(220) } }
                           }
-                          // The tile the pointer or the keyboard is on.
+                          // The tile the pointer or the keyboard is on, or a
+                          // subtle 1px hairline at rest so dark covers separate cleanly.
                           Rectangle {
                             anchors.fill: parent
                             color: "transparent"
-                            border.color: root.themeAccent
-                            border.width: tile.picked ? Math.max(2, Style.space(2)) : tileHover.hovered ? 1 : 0
+                            border.color: (tile.picked || tileHover.hovered)
+                              ? root.themeAccent
+                              : (root.lightUi ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.12))
+                            border.width: tile.picked ? Math.max(2, Style.space(2)) : 1
                           }
                         }
                         ScrollLabel {
@@ -6982,7 +9016,7 @@ BarWidget {
             // One playlist's tracks.
             Column {
               anchors.fill: parent
-              visible: !!root.openPlaylist
+              visible: !!root.openPlaylist && !root.searchMode
               spacing: Style.space(4)
 
               Item {
@@ -7063,9 +9097,95 @@ BarWidget {
                 }
               }
 
+              // Search within the open podcast's episodes (auto-loads older pages).
+              Item {
+                id: epSearchWrap
+                width: parent.width
+                visible: root.showOpen
+                height: visible ? epSearchField.implicitHeight : 0
+
+                TextField {
+                  id: epSearchField
+                  anchors.fill: parent
+                  rightPadding: epClear.visible ? (epCount.implicitWidth + Style.space(32)) : Style.space(8)
+                  placeholderText: root.latestOpen ? "Filter episodes…" : "Search episodes…"
+                  foreground: root.themeFg
+                  accent: root.themeAccent
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                  onTextChanged: root.epSearchText = text
+                  onAccepted: {
+                    if (root.plShown.length > 0) {
+                      root.activateListRow(0)
+                      escCatcher.forceActiveFocus()
+                    }
+                  }
+                  Keys.onEscapePressed: function(event) {
+                    if (text !== "") {
+                      text = ""
+                      root.epSearchText = ""
+                    }
+                    escCatcher.forceActiveFocus()
+                    event.accepted = true
+                  }
+                  Keys.onDownPressed: function(event) {
+                    if (root.plShown.length > 0) {
+                      root.listCursor = 0
+                      escCatcher.forceActiveFocus()
+                    }
+                    event.accepted = true
+                  }
+                  Keys.onPressed: function(event) {
+                    var shift = !!(event.modifiers & Qt.ShiftModifier)
+                    if (shift && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                      if (root.plShown.length > 0) root.addToQueue(root.plShown[0])
+                      event.accepted = true
+                    }
+                  }
+                }
+
+                Label {
+                  id: epCount
+                  anchors.right: epClear.left
+                  anchors.rightMargin: Style.space(6)
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: root.epQuery !== ""
+                  text: plMoreProc.running
+                    ? (root.playlistLoaded + "/" + root.playlistTotal + "…")
+                    : String(root.plShown.length)
+                  font.pixelSize: Style.font.caption
+                  opacity: 0.55
+                }
+
+                Label {
+                  id: epClear
+                  anchors.right: parent.right
+                  anchors.rightMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  visible: epSearchField.text !== ""
+                  text: "󰅖"
+                  font.pixelSize: Style.font.bodySmall
+                  opacity: epClearMouse.containsMouse ? 1 : 0.55
+                  MouseArea {
+                    id: epClearMouse
+                    anchors.fill: parent
+                    anchors.margins: -Style.space(4)
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      epSearchField.text = ""
+                      root.epSearchText = ""
+                      epSearchField.forceActiveFocus()
+                    }
+                  }
+                }
+              }
+
               Item {
                 width: parent.width
-                height: parent.height - plHead.height - parent.spacing - (epTools.visible ? epTools.height + parent.spacing : 0)
+                height: parent.height - plHead.height - parent.spacing
+                  - (epTools.visible ? epTools.height + parent.spacing : 0)
+                  - (epSearchWrap.visible ? epSearchWrap.height + parent.spacing : 0)
 
                 Label {
                   anchors.centerIn: parent
@@ -7075,6 +9195,7 @@ BarWidget {
                   wrapMode: Text.WordWrap
                   text: root.playlistTracksState === "loading" ? (root.latestOpen ? "Checking your shows for new episodes…" : "Loading tracks…")
                     : root.playlistTracksState === "error" ? (root.latestOpen ? "Couldn't read your shows" : "Couldn't load the tracks")
+                    : root.epQuery !== "" ? (plMoreProc.running ? "Searching " + root.playlistLoaded + " of " + root.playlistTotal + " episodes…" : "No matching episodes")
                     : root.latestOpen && root.playlistTracks.length > 0 ? "All caught up. Show played to see them again."
                     : root.openPlaylist && root.openPlaylist.provider === "spotify" ? "Spotify doesn't share this playlist's tracks with cliamp"
                     : root.showOpen && root.playlistTracks.length > 0 ? "All played. Scroll for older ones, or show played."
@@ -7113,7 +9234,493 @@ BarWidget {
                 }
               }
             }
+
+            // Unified search results, artist page and album/show tracklist
+            Item {
+              anchors.fill: parent
+              visible: root.searchMode
+
+              // Status line: hint, loading, nothing found, error
+              SetupCard {
+                id: searchSetup
+                anchors.centerIn: parent
+                width: parent.width * 0.86
+                source: root.searchSource
+                visible: shown && !root.browseAlbum && !root.browseArtist
+              }
+
+              Label {
+                anchors.centerIn: parent
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                visible: !searchSetup.visible && !root.browseAlbum && (root.browseArtist
+                  ? root.artistState !== "ready"
+                  : (root.searchState !== "ready" || root.searchRows.length === 0))
+                text: root.browseArtist
+                  ? (root.artistState === "loading" ? "Loading " + root.browseArtist.name + "…" : "Nothing found for " + root.browseArtist.name)
+                  : root.searchState === "loading" ? "Searching…"
+                  : root.searchState === "error" ? "Search failed"
+                  : root.searchState === "ready" ? "Nothing found"
+                  : root.searchHint
+                font.pixelSize: Style.font.bodySmall
+                opacity: 0.6
+              }
+
+              // Results: songs, then albums
+              ListView {
+                id: resultsList
+                anchors.fill: parent
+                visible: !root.browseAlbum && (root.browseArtist ? root.artistState === "ready" : root.searchState === "ready")
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.browseArtist ? root.artistRows : root.searchRows
+
+                delegate: Item {
+                  id: res
+                  required property var modelData
+                  required property int index
+                  readonly property string kind: modelData.kind
+                  readonly property var it: modelData.item
+                  width: resultsList.width
+                  readonly property bool isEntry: kind === "song" || kind === "album" || kind === "artist"
+                  height: kind === "header" ? Style.space(20)
+                    : kind === "artisthead" ? Style.space(28)
+                    : Style.space(kind === "album" ? 36 : 32)
+
+                  // Artist page title, with a back arrow to the results
+                  Item {
+                    visible: res.kind === "artisthead"
+                    anchors.fill: parent
+
+                    DropButton {
+                      id: artistBack
+                      anchors.left: parent.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      iconText: "󰁍"
+                      tooltipText: "Back to results"
+                      foreground: root.themeFg
+                      accent: root.themeAccent
+                      onClicked: root.browseArtist = null
+                    }
+                    Label {
+                      anchors.left: artistBack.right
+                      anchors.leftMargin: Style.space(6)
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: res.kind === "artisthead" ? res.modelData.label : ""
+                      font.pixelSize: Style.font.subtitle
+                      font.weight: Font.Black
+                      color: root.themed ? root.themeAccent2 : root.themeFg
+                    }
+                  }
+
+                  Label {
+                    visible: res.kind === "header"
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(4)
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Style.space(2)
+                    text: res.kind === "header" ? res.modelData.label : ""
+                    font.pixelSize: Style.font.caption
+                    font.capitalization: Font.AllUppercase
+                    font.letterSpacing: 1.5
+                    color: root.themed ? root.themeAccent2 : root.themeFg
+                    opacity: 0.8
+                  }
+
+                  Rectangle {
+                    visible: res.isEntry
+                    anchors.fill: parent
+                    radius: Style.space(4)
+                    color: root.themeAccent
+                    opacity: !root.browseAlbum && root.searchCursor === res.index ? 0.2 : (resMouse.containsMouse ? 0.10 : 0)
+                  }
+
+                  // Album thumbnail, or a note glyph for songs
+                  Item {
+                    id: thumb
+                    visible: res.isEntry
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.space(4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(res.kind === "album" ? 28 : 18)
+                    height: width
+
+                    SizedImage {
+                      anchors.fill: parent
+                      crop: true
+                      visible: res.kind === "album" && url != ""
+                      url: res.kind === "album" && res.it ? res.it.art : ""
+                    }
+                    Label {
+                      anchors.centerIn: parent
+                      visible: res.kind === "song" || res.kind === "artist"
+                      text: res.kind === "artist" ? "󰀄" : res.it && res.it.live ? root.sourceIcon("radio") : "♪"
+                      font.pixelSize: Style.font.body
+                      opacity: 0.5
+                    }
+                  }
+
+                  Column {
+                    visible: res.isEntry
+                    anchors.left: thumb.right
+                    anchors.leftMargin: Style.space(8)
+                    anchors.right: resSub.visible ? resSub.left : resStar.visible ? resStar.left : resAdd.visible ? resAdd.left : resDur.left
+                    anchors.rightMargin: Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(1)
+
+                    ScrollLabel {
+                      width: parent.width
+                      text: !res.it ? "" : res.kind === "artist" ? res.it.name : res.it.title
+                      active: (!root.browseAlbum && root.searchCursor === res.index) || resHover.hovered
+                      font.pixelSize: Style.font.bodySmall
+                      font.bold: true
+                    }
+                    Label {
+                      width: parent.width
+                      text: !res.it ? ""
+                        : res.kind === "artist" ? "Artist"
+                        : res.kind === "album" ? res.it.artist + (res.it.year > 0 ? " · " + res.it.year : "")
+                        : res.it.live ? root.stationNote(res.it)
+                        : [res.it.artist, res.it.album].filter(function(s) { return !!s }).join(" · ")
+                      font.pixelSize: Style.font.caption
+                      opacity: 0.6
+                    }
+                  }
+
+                  Label {
+                    id: resDur
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(4)
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: res.isEntry
+                    text: res.kind === "song" && res.it && res.it.duration > 0 ? root.clock(res.it.duration)
+                      : res.kind === "album" || res.kind === "artist" ? "›" : ""
+                    font.pixelSize: res.kind === "album" || res.kind === "artist" ? Style.font.body : Style.font.caption
+                    opacity: resAdd.visible ? 0 : 0.5
+                  }
+                  HoverHandler { id: resHover }
+
+                  MouseArea {
+                    id: resMouse
+                    anchors.fill: parent
+                    enabled: res.isEntry
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                      if (res.kind === "song") {
+                        root.playNow(res.it)
+                        root.finishSearch()
+                      }
+                      else if (res.kind === "album") root.openBrowse(res.it)
+                      else if (res.kind === "artist") root.openArtist(res.it)
+                    }
+                  }
+
+                  // A song: add it to the queue without playing it. In place of
+                  // the length while the row is hovered or picked.
+                  QueueAdd {
+                    id: resAdd
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(2)
+                    anchors.verticalCenter: parent.verticalCenter
+                    track: res.kind === "song" ? res.it : null
+                    visible: res.kind === "song" && root.queueable(res.it)
+                      && (resHover.hovered || (!root.browseAlbum && root.searchCursor === res.index) || done)
+                  }
+                  // A radio station: star it without playing it.
+                  StarToggle {
+                    id: resStar
+                    anchors.right: resDur.left
+                    anchors.rightMargin: Style.space(2)
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: res.kind === "song" && !!res.it && res.it.live === true
+                    isOn: visible && root.isFavStation(res.it.path)
+                    onClicked: root.toggleSearchStation(res.it)
+                  }
+                  // A podcast show: subscribe without opening it.
+                  SubToggle {
+                    id: resSub
+                    anchors.right: resDur.left
+                    anchors.rightMargin: Style.space(2)
+                    anchors.verticalCenter: parent.verticalCenter
+                    feed: res.kind === "album" && res.it && res.it.provider === "podcast" ? String(res.it.id) : ""
+                  }
+                }
+              }
+
+              // An album's tracklist, opened from the results
+              Column {
+                anchors.fill: parent
+                visible: !!root.browseAlbum
+                spacing: Style.space(4)
+
+                Item {
+                  id: browseHead
+                  width: parent.width
+                  height: Style.space(26)
+
+                  DropButton {
+                    id: browseBack
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    iconText: "󰁍"
+                    tooltipText: "Back to results"
+                    foreground: root.themeFg
+                    accent: root.themeAccent
+                    onClicked: root.browseAlbum = null
+                  }
+                  SubscribeButton {
+                    id: browseSub
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    feed: root.browseAlbum && root.browseAlbum.provider === "podcast" ? String(root.browseAlbum.id) : ""
+                  }
+                  Label {
+                    anchors.left: browseBack.right
+                    anchors.leftMargin: Style.space(6)
+                    anchors.right: browseSub.visible ? browseSub.left : parent.right
+                    anchors.rightMargin: browseSub.visible ? Style.space(6) : 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: root.browseAlbum ? root.browseAlbum.title : ""
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                    color: root.themed ? root.themeAccent2 : root.themeFg
+                  }
+                }
+
+                // Search within a podcast opened from search results.
+                Item {
+                  id: browseEpSearchWrap
+                  width: parent.width
+                  visible: root.browseIsPodcast
+                  height: visible ? browseEpSearchField.implicitHeight : 0
+
+                  TextField {
+                    id: browseEpSearchField
+                    anchors.fill: parent
+                    rightPadding: browseEpClear.visible ? (browseEpCount.implicitWidth + Style.space(32)) : Style.space(8)
+                    placeholderText: "Search episodes…"
+                    foreground: root.themeFg
+                    accent: root.themeAccent
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.bodySmall
+                    onTextChanged: root.browseEpSearchText = text
+                    onAccepted: {
+                      if (root.browseShown.length > 0) {
+                        root.activateSearchRow(0)
+                      }
+                    }
+                    Keys.onEscapePressed: function(event) {
+                      if (text !== "") {
+                        text = ""
+                        root.browseEpSearchText = ""
+                      }
+                      escCatcher.forceActiveFocus()
+                      event.accepted = true
+                    }
+                    Keys.onDownPressed: function(event) {
+                      if (root.browseShown.length > 0) {
+                        root.searchCursor = 0
+                        escCatcher.forceActiveFocus()
+                      }
+                      event.accepted = true
+                    }
+                    Keys.onPressed: function(event) {
+                      var shift = !!(event.modifiers & Qt.ShiftModifier)
+                      if (shift && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                        if (root.browseShown.length > 0) root.addToQueue(root.browseShown[0])
+                        event.accepted = true
+                      }
+                    }
+                  }
+
+                  Label {
+                    id: browseEpCount
+                    anchors.right: browseEpClear.left
+                    anchors.rightMargin: Style.space(6)
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: root.browseEpQuery !== ""
+                    text: browseMoreProc.running
+                      ? (root.browseLoaded + "/" + root.browseTotal + "…")
+                      : String(root.browseShown.length)
+                    font.pixelSize: Style.font.caption
+                    opacity: 0.55
+                  }
+
+                  Label {
+                    id: browseEpClear
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.space(8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: browseEpSearchField.text !== ""
+                    text: "󰅖"
+                    font.pixelSize: Style.font.bodySmall
+                    opacity: browseEpClearMouse.containsMouse ? 1 : 0.55
+                    MouseArea {
+                      id: browseEpClearMouse
+                      anchors.fill: parent
+                      anchors.margins: -Style.space(4)
+                      hoverEnabled: true
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: {
+                        browseEpSearchField.text = ""
+                        root.browseEpSearchText = ""
+                        browseEpSearchField.forceActiveFocus()
+                      }
+                    }
+                  }
+                }
+
+                Item {
+                  width: parent.width
+                  height: parent.height - browseHead.height - parent.spacing
+                    - (browseEpSearchWrap.visible ? browseEpSearchWrap.height + parent.spacing : 0)
+
+                  Label {
+                    anchors.centerIn: parent
+                    visible: root.browseState !== "ready" || (root.browseEpQuery !== "" && root.browseShown.length === 0)
+                    text: root.browseState === "loading" ? "Loading tracklist…"
+                      : root.browseState !== "ready" ? "Tracklist unavailable"
+                      : browseMoreProc.running ? ("Searching " + root.browseLoaded + " of " + root.browseTotal + " episodes…")
+                      : "No matching episodes"
+                    font.pixelSize: Style.font.bodySmall
+                    opacity: 0.6
+                  }
+
+                  ListView {
+                    id: browseList
+                    anchors.fill: parent
+                    visible: root.browseState === "ready"
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.browseShown
+                    onAtYEndChanged: if (atYEnd) root.loadMoreBrowse()
+                    onContentHeightChanged: if (atYEnd) root.loadMoreBrowse()
+
+                    delegate: Item {
+                      id: brow
+                      required property var modelData
+                      required property int index
+                      readonly property bool current: modelData.path === root.currentPath
+                      readonly property bool isEpisode: root.episodeKey(modelData) !== ""
+                      readonly property string epState: isEpisode ? root.episodeState(modelData) : ""
+                      width: browseList.width
+                      height: Style.space(22)
+
+                      Rectangle {
+                        anchors.fill: parent
+                        radius: Style.space(4)
+                        color: root.themeAccent
+                        opacity: !!root.browseAlbum && root.searchCursor === brow.index ? 0.22 : (brow.current ? 0.16 : (browMouse.containsMouse ? 0.08 : 0))
+                      }
+                      Item {
+                        id: bnum
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.space(4)
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: brow.isEpisode ? Style.space(58) : root.numColumn(root.browseTracks, "track_number")
+                        height: Style.space(14)
+
+                        Label {
+                          anchors.fill: parent
+                          verticalAlignment: Text.AlignVCenter
+                          visible: !(brow.current && root.isPlaying)
+                          text: brow.current ? "❚❚" : brow.isEpisode ? root.episodeDay(brow.modelData) : String(brow.modelData.track_number || brow.index + 1)
+                          font.pixelSize: Style.font.caption
+                          color: brow.current ? root.themeAccent : root.themeFg
+                          opacity: brow.current ? 1 : brow.epState === "played" ? 0.3 : 0.5
+                        }
+                        MiniEq {
+                          anchors.left: parent.left
+                          anchors.verticalCenter: parent.verticalCenter
+                          visible: brow.current && root.isPlaying
+                          barColor: root.themeAccent
+                        }
+                      }
+                      ScrollLabel {
+                        anchors.left: bnum.right
+                        anchors.right: bmark.visible ? bmark.left : browAdd.visible ? browAdd.left : bdur.left
+                        anchors.rightMargin: Style.space(6)
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: brow.modelData.title
+                        active: (!!root.browseAlbum && root.searchCursor === brow.index) || browHover.hovered
+                        font.pixelSize: Style.font.bodySmall
+                        font.bold: brow.current
+                        color: brow.current ? root.themeAccent : root.themeFg
+                        opacity: brow.epState === "played" && !brow.current ? 0.45 : 1
+                      }
+                      Label {
+                        id: bdur
+                        anchors.right: parent.right
+                        anchors.rightMargin: Style.space(4)
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: brow.epState === "started" ? root.episodeLeft(brow.modelData)
+                          : brow.modelData.duration > 0 ? root.clock(brow.modelData.duration) : ""
+                        font.pixelSize: Style.font.caption
+                        color: brow.epState === "started" ? root.themeAccent : root.themeFg
+                        opacity: browAdd.visible ? 0 : brow.epState === "started" ? 0.9 : brow.epState === "played" ? 0.3 : 0.5
+                      }
+                      HoverHandler { id: browHover }
+                      MouseArea {
+                        id: browMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                          if (!brow.current) root.playFromAlbum(root.browseAlbum ? root.browseAlbum.id : "", brow.modelData, brow.index,
+                            root.browseAlbum ? root.browseAlbum.provider : "spotify", root.browseTracks)
+                          root.finishSearch()
+                        }
+                      }
+                      // In place of the length while the row is hovered or picked.
+                      QueueAdd {
+                        id: browAdd
+                        anchors.right: parent.right
+                        anchors.rightMargin: Style.space(2)
+                        anchors.verticalCenter: parent.verticalCenter
+                        track: brow.modelData
+                        visible: root.queueable(brow.modelData)
+                          && (browHover.hovered || (!!root.browseAlbum && root.searchCursor === brow.index) || done)
+                      }
+                      // Played (a check) or not: click to change it.
+                      Label {
+                        id: bmark
+                        visible: brow.isEpisode && (brow.epState === "played" || browMouse.containsMouse || bmarkMouse.containsMouse)
+                        anchors.right: bdur.left
+                        anchors.rightMargin: Style.space(4)
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.space(18)
+                        horizontalAlignment: Text.AlignHCenter
+                        text: String.fromCodePoint(brow.epState === "played" ? 0xF05E0 : 0xF0766)
+                        font.pixelSize: Style.font.body
+                        opacity: bmarkMouse.containsMouse ? 1 : 0.5
+                        MouseArea {
+                          id: bmarkMouse
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: root.toggleEpisode(brow.modelData)
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
+        }
+
+        // Floating source switcher & inline manager, anchored under the header pill.
+        SourcePopover {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: browseHeader.bottom
+          anchors.topMargin: Style.space(6)
+          anchors.bottom: parent.bottom
+          z: 10
+          open: root.sourcePopoverOpen
         }
       }
     }
@@ -7124,7 +9731,7 @@ BarWidget {
       anchors.fill: column
       z: 2
       clip: true
-      visible: root.keysShown > 0 && !root.searchOpen
+      visible: root.keysShown > 0
 
       Item {
         width: keysClip.width
@@ -7287,603 +9894,96 @@ BarWidget {
       }
     }
 
-    // Search panel: takes over the whole dropdown while open, drawn straight
-    // on its background with no box of its own.
+    // cliamp couldn't play something (see takeLogLine): a note over the
+    // bottom of whichever page is open.
+    Rectangle {
+      id: errorNote
+      anchors.left: column.left
+      anchors.right: column.right
+      anchors.bottom: column.bottom
+      z: 3
+      visible: opacity > 0
+      opacity: root.errorShown ? 1 : 0
+      Behavior on opacity { NumberAnimation { duration: Style.duration(180) } }
+      height: Math.max(errorCol.implicitHeight, errorButtons.implicitHeight) + Style.space(14)
+      radius: Style.space(5)
+      color: root.themeBottom
+      border.width: 1
+      border.color: Qt.rgba(root.themeAccent.r, root.themeAccent.g, root.themeAccent.b, 0.45)
+
+      // Swallow clicks so they don't reach the page under it.
+      MouseArea { id: errorHover; anchors.fill: parent; hoverEnabled: true }
+
       Rectangle {
-        id: searchPanel
-        anchors.fill: column
-        z: 2
-        visible: root.searchOpen
-        clip: true
-        color: "transparent"
+        anchors.fill: parent
+        radius: parent.radius
+        color: Qt.rgba(root.themeAccent.r, root.themeAccent.g, root.themeAccent.b, 0.12)
+      }
 
-        onVisibleChanged: if (visible) Qt.callLater(function() { searchField.forceActiveFocus(); searchField.selectAll() })
+      Label {
+        id: errorIcon
+        anchors.left: parent.left
+        anchors.leftMargin: Style.space(10)
+        anchors.top: errorCol.top
+        text: "󰀦"
+        color: root.themeAccent
+        font.pixelSize: Style.font.body
+      }
 
-        Column {
-          id: searchCol
-          anchors.fill: parent
-          spacing: Style.space(6)
+      Column {
+        id: errorCol
+        anchors.left: errorIcon.right
+        anchors.leftMargin: Style.space(8)
+        anchors.right: errorButtons.left
+        anchors.rightMargin: Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(2)
 
-          // What to search: the wheel (or Tab) goes through the sources.
-          SourceBar {
-            width: parent.width
-            title: "Search"
-            model: root.searchSources
-            current: root.searchSource
-            closeTip: "Close search"
-            onPicked: function(key) {
-              root.pickedSource = key
-              searchField.forceActiveFocus()
-            }
-            onClosed: {
-              root.closeSearch()
-              escCatcher.forceActiveFocus()
-            }
-          }
-
-          Item {
-            width: parent.width
-            height: searchField.implicitHeight
-
-          TextField {
-            id: searchField
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            placeholderText: root.searchPlaceholder
-            foreground: root.themeFg
-            accent: root.themeAccent
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: Style.font.body
-            onTextChanged: {
-              root.searchQuery = text
-              root.browseAlbum = null
-              root.browseArtist = null
-            }
-            // Enter plays the top song or station, or opens the top album or show.
-            onAccepted: {
-              // On an album's or artist's page: into its list.
-              if (root.browseAlbum || root.browseArtist) {
-                root.searchCursor = root.stepSearchCursor(1)
-                if (root.searchCursor >= 0) escCatcher.forceActiveFocus()
-                return
-              }
-              // Still typing or searching: these results are the last query's.
-              if (root.searchState !== "ready" || searchDebounce.running) return
-              if (root.searchSongs.length > 0) {
-                root.playNow(root.searchSongs[0])
-                root.finishSearch()
-              } else if (root.searchAlbums.length > 0) {
-                root.openBrowse(root.searchAlbums[0])
-              }
-            }
-            // Tab / Shift+Tab: the next or previous source.
-            Keys.onTabPressed: function(event) {
-              root.cycleSource(root.searchSources, root.searchSource, (event.modifiers & Qt.ShiftModifier) ? -1 : 1)
-              event.accepted = true
-            }
-            Keys.onBacktabPressed: function(event) {
-              root.cycleSource(root.searchSources, root.searchSource, -1)
-              event.accepted = true
-            }
-            Keys.onEscapePressed: function(event) {
-              root.goBack()
-              if (!root.searchOpen) escCatcher.forceActiveFocus()
-              event.accepted = true
-            }
-            // / opened search, so / on an empty box closes it too. In a
-            // query it is typed, as in "AC/DC".
-            Keys.onPressed: function(event) {
-              if (event.text === "/" && !(event.modifiers & Qt.ControlModifier) && searchField.text === "") {
-                root.closeSearch()
-                escCatcher.forceActiveFocus()
-                event.accepted = true
-              } else if (event.key === Qt.Key_E && (event.modifiers & Qt.ControlModifier)) {
-                if (!event.isAutoRepeat) root.editSources()
-                event.accepted = true
-              } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && (event.modifiers & Qt.AltModifier)
-                         && !(event.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
-                // Alt+1-9: search that source; a plain digit is typed.
-                if (!event.isAutoRepeat) root.pickSourceNumber(event.key - Qt.Key_0)
-                event.accepted = true
-              } else if (event.key === Qt.Key_S && (event.modifiers & Qt.ControlModifier) && root.openShowFeed !== "") {
-                // Ctrl+S on a podcast's page: subscribe or unsubscribe.
-                if (!event.isAutoRepeat) root.toggleSubscribe(root.openShowFeed)
-                event.accepted = true
-              }
-            }
-            // Down moves into the results.
-            Keys.onDownPressed: function(event) {
-              root.searchCursor = root.stepSearchCursor(1)
-              if (root.searchCursor >= 0) escCatcher.forceActiveFocus()
-              event.accepted = true
-            }
-          }
-          }
-
-          Item {
-            width: parent.width
-            height: searchCol.height - y
-            opacity: 1 - root.sourceSlide
-            transform: Translate { x: root.sourceDir * root.sourceSlide * Style.space(40) }
-
-            // Status line: hint, loading, nothing found, error
-            SetupCard {
-              id: searchSetup
-              anchors.centerIn: parent
-              width: parent.width * 0.86
-              source: root.searchSource
-              visible: shown && !root.browseAlbum && !root.browseArtist
-            }
-
-            Label {
-              anchors.centerIn: parent
-              width: parent.width
-              horizontalAlignment: Text.AlignHCenter
-              visible: !searchSetup.visible && !root.browseAlbum && !root.showRecents && (root.browseArtist
-                ? root.artistState !== "ready"
-                : (root.searchState !== "ready" || root.searchRows.length === 0))
-              text: root.browseArtist
-                ? (root.artistState === "loading" ? "Loading " + root.browseArtist.name + "…" : "Nothing found for " + root.browseArtist.name)
-                : root.searchState === "loading" ? "Searching…"
-                : root.searchState === "error" ? "Search failed"
-                : root.searchState === "ready" ? "Nothing found"
-                : root.searchHint
-              font.pixelSize: Style.font.bodySmall
-              opacity: 0.6
-            }
-
-            // Recent searches, while the box is empty
-            Column {
-              id: recentBox
-              anchors.fill: parent
-              visible: root.showRecents
-              spacing: Style.space(2)
-
-              Item {
-                width: parent.width
-                height: Style.space(20)
-
-                Label {
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(4)
-                  anchors.bottom: parent.bottom
-                  anchors.bottomMargin: Style.space(2)
-                  text: "Recent"
-                  font.pixelSize: Style.font.caption
-                  font.capitalization: Font.AllUppercase
-                  font.letterSpacing: 1.5
-                  color: root.themed ? root.themeAccent2 : root.themeFg
-                  opacity: 0.8
-                }
-                Label {
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(4)
-                  anchors.bottom: parent.bottom
-                  anchors.bottomMargin: Style.space(2)
-                  text: "Clear"
-                  font.pixelSize: Style.font.caption
-                  opacity: clearRecent.containsMouse ? 1 : 0.55
-                  MouseArea {
-                    id: clearRecent
-                    anchors.fill: parent
-                    anchors.margins: -Style.space(4)
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.clearRecents(); searchField.forceActiveFocus() }
-                  }
-                }
-              }
-
-              Repeater {
-                model: root.shownRecents
-
-                Item {
-                  id: rec
-                  required property var modelData
-                  required property int index
-                  readonly property bool picked: root.searchCursor === index
-                  width: recentBox.width
-                  height: Style.space(26)
-
-                  HoverHandler { id: recHover }
-                  Rectangle {
-                    anchors.fill: parent
-                    radius: Style.space(4)
-                    color: root.themeAccent
-                    opacity: rec.picked ? 0.2 : (recHover.hovered ? 0.10 : 0)
-                  }
-                  Label {
-                    id: recIcon
-                    anchors.left: parent.left
-                    anchors.leftMargin: Style.space(6)
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: "󰋚"
-                    font.pixelSize: Style.font.body
-                    opacity: 0.5
-                  }
-                  Label {
-                    anchors.left: recIcon.right
-                    anchors.leftMargin: Style.space(8)
-                    anchors.right: recForget.left
-                    anchors.rightMargin: Style.space(6)
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: rec.modelData.q
-                    font.pixelSize: Style.font.bodySmall
-                  }
-                  MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.useRecent(rec.modelData.q)
-                  }
-                  // Forget this one (Del does the same from the keyboard).
-                  Label {
-                    id: recForget
-                    anchors.right: parent.right
-                    anchors.rightMargin: Style.space(6)
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Style.space(16)
-                    horizontalAlignment: Text.AlignHCenter
-                    text: "󰅖"
-                    font.pixelSize: Style.font.body
-                    visible: recHover.hovered || rec.picked
-                    opacity: forgetMouse.containsMouse ? 1 : 0.55
-                    MouseArea {
-                      id: forgetMouse
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: root.forgetSearch(rec.index)
-                    }
-                  }
-                }
-              }
-            }
-
-            // Results: songs, then albums
-            ListView {
-              id: resultsList
-              anchors.fill: parent
-              visible: !root.browseAlbum && (root.browseArtist ? root.artistState === "ready" : root.searchState === "ready")
-              clip: true
-              boundsBehavior: Flickable.StopAtBounds
-              model: root.browseArtist ? root.artistRows : root.searchRows
-
-              delegate: Item {
-                id: res
-                required property var modelData
-                required property int index
-                readonly property string kind: modelData.kind
-                readonly property var it: modelData.item
-                width: resultsList.width
-                readonly property bool isEntry: kind === "song" || kind === "album" || kind === "artist"
-                height: kind === "header" ? Style.space(20)
-                  : kind === "artisthead" ? Style.space(28)
-                  : Style.space(kind === "album" ? 36 : 32)
-
-                // Artist page title, with a back arrow to the results
-                Item {
-                  visible: res.kind === "artisthead"
-                  anchors.fill: parent
-
-                  DropButton {
-                    id: artistBack
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    iconText: "󰁍"
-                    tooltipText: "Back to results"
-                    foreground: root.themeFg
-                    accent: root.themeAccent
-                    onClicked: root.browseArtist = null
-                  }
-                  Label {
-                    anchors.left: artistBack.right
-                    anchors.leftMargin: Style.space(6)
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: res.kind === "artisthead" ? res.modelData.label : ""
-                    font.pixelSize: Style.font.subtitle
-                    font.weight: Font.Black
-                    color: root.themed ? root.themeAccent2 : root.themeFg
-                  }
-                }
-
-                Label {
-                  visible: res.kind === "header"
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(4)
-                  anchors.bottom: parent.bottom
-                  anchors.bottomMargin: Style.space(2)
-                  text: res.kind === "header" ? res.modelData.label : ""
-                  font.pixelSize: Style.font.caption
-                  font.capitalization: Font.AllUppercase
-                  font.letterSpacing: 1.5
-                  color: root.themed ? root.themeAccent2 : root.themeFg
-                  opacity: 0.8
-                }
-
-                Rectangle {
-                  visible: res.isEntry
-                  anchors.fill: parent
-                  radius: Style.space(4)
-                  color: root.themeAccent
-                  opacity: !root.browseAlbum && root.searchCursor === res.index ? 0.2 : (resMouse.containsMouse ? 0.10 : 0)
-                }
-
-                // Album thumbnail, or a note glyph for songs
-                Item {
-                  id: thumb
-                  visible: res.isEntry
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(4)
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(res.kind === "album" ? 28 : 18)
-                  height: width
-
-                  SizedImage {
-                    anchors.fill: parent
-                    crop: true
-                    visible: res.kind === "album" && url != ""
-                    url: res.kind === "album" && res.it ? res.it.art : ""
-                  }
-                  Label {
-                    anchors.centerIn: parent
-                    visible: res.kind === "song" || res.kind === "artist"
-                    text: res.kind === "artist" ? "󰀄" : res.it && res.it.realtime ? root.sourceIcon("radio") : "♪"
-                    font.pixelSize: Style.font.body
-                    opacity: 0.5
-                  }
-                }
-
-                Column {
-                  visible: res.isEntry
-                  anchors.left: thumb.right
-                  anchors.leftMargin: Style.space(8)
-                  anchors.right: resSub.visible ? resSub.left : resStar.visible ? resStar.left : resAdd.visible ? resAdd.left : resDur.left
-                  anchors.rightMargin: Style.space(6)
-                  anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.space(1)
-
-                  ScrollLabel {
-                    width: parent.width
-                    text: !res.it ? "" : res.kind === "artist" ? res.it.name : res.it.title
-                    active: (!root.browseAlbum && root.searchCursor === res.index) || resHover.hovered
-                    font.pixelSize: Style.font.bodySmall
-                    font.bold: true
-                  }
-                  Label {
-                    width: parent.width
-                    text: !res.it ? ""
-                      : res.kind === "artist" ? "Artist"
-                      : res.kind === "album" ? res.it.artist + (res.it.year > 0 ? " · " + res.it.year : "")
-                      : res.it.realtime ? root.stationNote(res.it)
-                      : [res.it.artist, res.it.album].filter(function(s) { return !!s }).join(" · ")
-                    font.pixelSize: Style.font.caption
-                    opacity: 0.6
-                  }
-                }
-
-                Label {
-                  id: resDur
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(4)
-                  anchors.verticalCenter: parent.verticalCenter
-                  visible: res.isEntry
-                  text: res.kind === "song" && res.it && res.it.duration_secs > 0 ? root.clock(res.it.duration_secs)
-                    : res.kind === "album" || res.kind === "artist" ? "›" : ""
-                  font.pixelSize: res.kind === "album" || res.kind === "artist" ? Style.font.body : Style.font.caption
-                  opacity: resAdd.visible ? 0 : 0.5
-                }
-                HoverHandler { id: resHover }
-
-                MouseArea {
-                  id: resMouse
-                  anchors.fill: parent
-                  enabled: res.isEntry
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: {
-                    if (res.kind === "song") {
-                      root.playNow(res.it)
-                      root.finishSearch()
-                    }
-                    else if (res.kind === "album") root.openBrowse(res.it)
-                    else if (res.kind === "artist") root.openArtist(res.it)
-                  }
-                }
-
-                // A song: add it to the queue without playing it. In place of
-                // the length while the row is hovered or picked.
-                QueueAdd {
-                  id: resAdd
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(2)
-                  anchors.verticalCenter: parent.verticalCenter
-                  track: res.kind === "song" ? res.it : null
-                  visible: res.kind === "song" && root.queueable(res.it)
-                    && (resHover.hovered || (!root.browseAlbum && root.searchCursor === res.index) || done)
-                }
-                // A radio station: star it without playing it.
-                StarToggle {
-                  id: resStar
-                  anchors.right: resDur.left
-                  anchors.rightMargin: Style.space(2)
-                  anchors.verticalCenter: parent.verticalCenter
-                  visible: res.kind === "song" && !!res.it && res.it.realtime === true
-                  isOn: visible && root.isFavStation(res.it.path)
-                  onClicked: root.toggleSearchStation(res.it)
-                }
-                // A podcast show: subscribe without opening it.
-                SubToggle {
-                  id: resSub
-                  anchors.right: resDur.left
-                  anchors.rightMargin: Style.space(2)
-                  anchors.verticalCenter: parent.verticalCenter
-                  feed: res.kind === "album" && res.it && res.it.provider === "podcast" ? String(res.it.id) : ""
-                }
-              }
-            }
-
-            // An album's tracklist, opened from the results
-            Column {
-              anchors.fill: parent
-              visible: !!root.browseAlbum
-              spacing: Style.space(4)
-
-              Item {
-                id: browseHead
-                width: parent.width
-                height: Style.space(26)
-
-                DropButton {
-                  id: browseBack
-                  anchors.left: parent.left
-                  anchors.verticalCenter: parent.verticalCenter
-                  iconText: "󰁍"
-                  tooltipText: "Back to results"
-                  foreground: root.themeFg
-                  accent: root.themeAccent
-                  onClicked: root.browseAlbum = null
-                }
-                SubscribeButton {
-                  id: browseSub
-                  anchors.right: parent.right
-                  anchors.verticalCenter: parent.verticalCenter
-                  feed: root.browseAlbum && root.browseAlbum.provider === "podcast" ? String(root.browseAlbum.id) : ""
-                }
-                Label {
-                  anchors.left: browseBack.right
-                  anchors.leftMargin: Style.space(6)
-                  anchors.right: browseSub.visible ? browseSub.left : parent.right
-                  anchors.rightMargin: browseSub.visible ? Style.space(6) : 0
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: root.browseAlbum ? root.browseAlbum.title : ""
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                  color: root.themed ? root.themeAccent2 : root.themeFg
-                }
-              }
-
-              Item {
-                width: parent.width
-                height: parent.height - browseHead.height - parent.spacing
-
-                Label {
-                  anchors.centerIn: parent
-                  visible: root.browseState !== "ready"
-                  text: root.browseState === "loading" ? "Loading tracklist…" : "Tracklist unavailable"
-                  font.pixelSize: Style.font.bodySmall
-                  opacity: 0.6
-                }
-
-                ListView {
-                  id: browseList
-                  anchors.fill: parent
-                  visible: root.browseState === "ready"
-                  clip: true
-                  boundsBehavior: Flickable.StopAtBounds
-                  model: root.browseTracks
-                  onAtYEndChanged: if (atYEnd) root.loadMoreBrowse()
-                  onContentHeightChanged: if (atYEnd) root.loadMoreBrowse()
-
-                  delegate: Item {
-                    id: brow
-                    required property var modelData
-                    required property int index
-                    readonly property bool current: modelData.path === root.currentPath
-                    readonly property bool isEpisode: root.episodeKey(modelData) !== ""
-                    readonly property string epState: isEpisode ? root.episodeState(modelData) : ""
-                    width: browseList.width
-                    height: Style.space(22)
-
-                    Rectangle {
-                      anchors.fill: parent
-                      radius: Style.space(4)
-                      color: root.themeAccent
-                      opacity: !!root.browseAlbum && root.searchCursor === brow.index ? 0.22 : (brow.current ? 0.16 : (browMouse.containsMouse ? 0.08 : 0))
-                    }
-                    Label {
-                      id: bnum
-                      anchors.left: parent.left
-                      anchors.leftMargin: Style.space(4)
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: brow.isEpisode ? Style.space(58) : root.numColumn(root.browseTracks, "track_number")
-                      text: brow.current ? "▶" : brow.isEpisode ? root.episodeDay(brow.modelData) : String(brow.modelData.track_number || brow.index + 1)
-                      font.pixelSize: Style.font.caption
-                      color: brow.current ? root.themeAccent : root.themeFg
-                      opacity: brow.current ? 1 : brow.epState === "played" ? 0.3 : 0.5
-                    }
-                    ScrollLabel {
-                      anchors.left: bnum.right
-                      anchors.right: bmark.visible ? bmark.left : browAdd.visible ? browAdd.left : bdur.left
-                      anchors.rightMargin: Style.space(6)
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: brow.modelData.title
-                      active: (!!root.browseAlbum && root.searchCursor === brow.index) || browHover.hovered
-                      font.pixelSize: Style.font.bodySmall
-                      font.bold: brow.current
-                      color: brow.current ? root.themeAccent : root.themeFg
-                      opacity: brow.epState === "played" && !brow.current ? 0.45 : 1
-                    }
-                    Label {
-                      id: bdur
-                      anchors.right: parent.right
-                      anchors.rightMargin: Style.space(4)
-                      anchors.verticalCenter: parent.verticalCenter
-                      text: brow.epState === "started" ? root.episodeLeft(brow.modelData)
-                        : brow.modelData.duration_secs > 0 ? root.clock(brow.modelData.duration_secs) : ""
-                      font.pixelSize: Style.font.caption
-                      color: brow.epState === "started" ? root.themeAccent : root.themeFg
-                      opacity: browAdd.visible ? 0 : brow.epState === "started" ? 0.9 : brow.epState === "played" ? 0.3 : 0.5
-                    }
-                    HoverHandler { id: browHover }
-                    MouseArea {
-                      id: browMouse
-                      anchors.fill: parent
-                      hoverEnabled: true
-                      cursorShape: Qt.PointingHandCursor
-                      onClicked: {
-                        if (!brow.current) root.playFromAlbum(root.browseAlbum ? root.browseAlbum.id : "", brow.modelData, brow.index,
-                          root.browseAlbum ? root.browseAlbum.provider : "spotify", root.browseTracks)
-                        root.finishSearch()
-                      }
-                    }
-                    // In place of the length while the row is hovered or picked.
-                    QueueAdd {
-                      id: browAdd
-                      anchors.right: parent.right
-                      anchors.rightMargin: Style.space(2)
-                      anchors.verticalCenter: parent.verticalCenter
-                      track: brow.modelData
-                      visible: root.queueable(brow.modelData)
-                        && (browHover.hovered || (!!root.browseAlbum && root.searchCursor === brow.index) || done)
-                    }
-                    // Played (a check) or not: click to change it.
-                    Label {
-                      id: bmark
-                      visible: brow.isEpisode && (brow.epState === "played" || browMouse.containsMouse || bmarkMouse.containsMouse)
-                      anchors.right: bdur.left
-                      anchors.rightMargin: Style.space(4)
-                      anchors.verticalCenter: parent.verticalCenter
-                      width: Style.space(18)
-                      horizontalAlignment: Text.AlignHCenter
-                      text: String.fromCodePoint(brow.epState === "played" ? 0xF05E0 : 0xF0766)
-                      font.pixelSize: Style.font.body
-                      opacity: bmarkMouse.containsMouse ? 1 : 0.5
-                      MouseArea {
-                        id: bmarkMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.toggleEpisode(brow.modelData)
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
+        Label {
+          width: parent.width
+          text: root.errorTitle
+          font.pixelSize: Style.font.caption
+          font.bold: true
+          elide: Text.ElideRight
+        }
+        Label {
+          width: parent.width
+          text: root.errorText
+          font.pixelSize: Style.font.caption
+          opacity: 0.75
+          wrapMode: Text.WordWrap
+          maximumLineCount: 2
+          elide: Text.ElideRight
         }
       }
+
+      Row {
+        id: errorButtons
+        anchors.right: parent.right
+        anchors.rightMargin: Style.space(4)
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(2)
+
+        DropButton {
+          visible: root.errorRetry
+          iconText: "󰑐"
+          tooltipText: "Try again"
+          onClicked: root.retryError()
+        }
+        DropButton {
+          iconText: "󰅖"
+          tooltipText: "Dismiss"
+          onClicked: root.clearError()
+        }
+      }
+
+      // cliamp's own words, for the curious.
+      PanelToolTip {
+        visible: errorHover.containsMouse && root.errorDetail !== "" && errorHover.mouseX < errorButtons.x
+        text: root.errorDetail
+        width: Math.min(implicitWidth, errorNote.width)
+      }
+    }
+
   }
 }

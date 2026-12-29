@@ -57,10 +57,9 @@ resume_file="${XDG_STATE_HOME:-$HOME/.local/state}/jok.guiamp/resume"
 resume_list=guiamp-resume
 
 # The status JSON with the spaces taken out, or nothing when cliamp doesn't
-# answer.
+# answer. ("track" is null while nothing is loaded.)
 status_json() { local s; s=$(timeout 3 cliamp status --json 2>/dev/null) || return 1; printf '%s' "${s//[[:space:]]/}"; }
-# One number field of it ("position", "volume"), or $2. cliamp leaves out
-# fields that are 0.
+# One number field of it ("position", "volume"), or $2.
 json_num() { [[ $s =~ \"$1\":(-?[0-9.]+) ]] && printf '%s' "${BASH_REMATCH[1]}" || printf '%s' "$2"; }
 
 # Put back the queue idle-stop saved: load it muted (every way of loading a
@@ -76,9 +75,9 @@ restore() {
   for _ in $(seq 30); do s=$(status_json) && break; sleep 0.5; done
   [[ -n $s ]] || return 0
   # Something got loaded already (cliamp was quicker): leave it be.
-  [[ $s == *'"track"'* ]] && return 0
+  [[ $s == *'"track":{'* ]] && return 0
   cliamp volume -- -90 >/dev/null 2>&1
-  if cliamp remote call --wait provider.load \
+  if cliamp remote call queue.load \
       --params "{\"provider\":\"local\",\"playlist\":\"$resume_list\",\"index\":$index}" >/dev/null 2>&1; then
     for _ in $(seq 40); do
       s=$(status_json)
@@ -88,13 +87,13 @@ restore() {
     if [[ $state == stopped ]]; then
       cliamp stop >/dev/null 2>&1
     else
-      [[ $position != 0 ]] && cliamp remote call --wait seek.absolute --params "{\"value\":$position}" >/dev/null 2>&1
+      [[ $position != 0 ]] && cliamp remote call player.seek --params "{\"position\":$position}" >/dev/null 2>&1
       cliamp pause >/dev/null 2>&1
     fi
     sleep 0.3
   fi
   cliamp volume -- "$volume" >/dev/null 2>&1
-  cliamp remote call --wait playlist.delete \
+  cliamp remote call playlist.delete \
     --params "{\"provider\":\"local\",\"playlist\":\"$resume_list\"}" >/dev/null 2>&1
 }
 
@@ -147,7 +146,7 @@ case "${1:-}" in
     [[ -z $(tmux -L cliamp list-clients -t cliamp 2>/dev/null) ]] || exit 0
     s=$(status_json) || exit 0
     [[ $s == *'"state":"playing"'* ]] && exit 0
-    if [[ $s == *'"state":"stopped"'* && $s != *'"track"'* ]]; then
+    if [[ $s == *'"state":"stopped"'* && $s != *'"track":{'* && $s == *'"length":0'* ]]; then
       systemctl --user stop "$unit"
       exit 0
     fi
@@ -158,7 +157,7 @@ case "${1:-}" in
     [[ $s == *'"state":"stopped"'* ]] && state=stopped
     position=$(json_num position 0); position=${position%.*}
     volume=$(json_num volume 0)
-    cliamp remote call --wait playlist.replace --params "$2" >/dev/null 2>&1 || exit 1
+    cliamp remote call playlist.replace --params "$2" >/dev/null 2>&1 || exit 1
     mkdir -p "${resume_file%/*}"
     printf '%s %s %s %s\n' "$3" "$position" "$volume" "$state" > "$resume_file"
     systemctl --user stop "$unit"

@@ -27,18 +27,21 @@ strip_keys() {
 
 install_keys() {
   [[ -f $bindings ]] || { echo "no $bindings found"; exit 1; }
-  if grep -qxF -e "$end_marker" "$bindings"; then
+  # An install whose release doesn't carry the time the key came up gets
+  # replaced below; the widget times that one as it arrives, which can turn
+  # a quick tap into a peek.
+  if grep -qxF -e "$end_marker" "$bindings" && ! grep -qF 'jok.guiamp release"' "$bindings"; then
     echo "Shortcuts already in $bindings"
     return
   fi
   cp "$bindings" "$bindings.bak.$(date +%s)"
-  # An older install, without hold to peek: replace it.
-  grep -qxF -e "$marker" "$bindings" && strip_keys
+  # An older install: replace it.
+  if grep -qxF -e "$marker" "$bindings"; then strip_keys; fi
   cat >> "$bindings" <<KEYS
 
 $marker
 o.bind_hold("SUPER + ALT + M", "guiamp", { panel = "jok.guiamp" },
-  nil, "omarchy-shell -q jok.guiamp release")
+  nil, "omarchy-shell -q jok.guiamp releaseAt \$(date +%s%3N)")
 o.bind("SUPER + CTRL + ALT + M", "guiamp search", "omarchy-shell jok.guiamp search")
 $end_marker
 KEYS
@@ -76,8 +79,8 @@ feed_key() { sed -E 's#^[A-Za-z]+://##; s#/+$##' <<<"$1" | tr '[:upper:]' '[:low
 # The feeds cliamp is subscribed to, one key per line.
 subscribed_feeds() {
   local out
-  out=$(cliamp remote call --wait provider.playlists --params '{"provider":"podcast","offset":0,"limit":1000}' 2>/dev/null) || true
-  { jq -r '.job.result.playlists[]? | select(.id | startswith("f:")) | .id[2:]' <<<"$out" 2>/dev/null || true; } \
+  out=$(cliamp remote call provider.playlists --params '{"provider":"podcast","offset":0,"limit":500}' 2>/dev/null) || true
+  { jq -r '.items[]? | select(.id | startswith("f:")) | .id[2:]' <<<"$out" 2>/dev/null || true; } \
     | while IFS= read -r url; do feed_key "$url"; done
 }
 
@@ -86,13 +89,13 @@ subscribed_feeds() {
 # name. Nothing when the search doesn't find the show.
 find_feed() {
   local out want
-  out=$(cliamp remote call --wait provider.search \
+  out=$(cliamp remote call provider.search \
     --params "$(jq -cn --arg q "$1" '{provider: "podcast", query: $q, limit: 10}')" 2>/dev/null) || true
   want=$(feed_key "$2")
   jq -r --arg want "$want" --arg name "$1" '
     def key: sub("^[A-Za-z]+://"; "") | sub("/+$"; "") | ascii_downcase;
     def tidy: ascii_downcase | sub("^\\s+"; "") | sub("\\s+$"; "");
-    [.job.result.tracks[]? | select((.path // "") | test("^https?://\\S+$"))] as $t
+    [.items[]? | select((.path // "") | test("^https?://\\S+$"))] as $t
     | ([$t[] | select((.path | key) == $want)][0]
        // [$t[] | select(((.title // "") | tidy) == ($name | tidy))][0]
        // empty)
@@ -109,7 +112,7 @@ import_podcasts() {
   for tool in jq cliamp; do
     command -v "$tool" >/dev/null || { echo "needs $tool"; exit 1; }
   done
-  cliamp remote call --wait provider.list >/dev/null 2>&1 || { echo "cliamp isn't running: start it, then run this again"; exit 1; }
+  cliamp remote call provider.list >/dev/null 2>&1 || { echo "cliamp isn't running: start it, then run this again"; exit 1; }
 
   local have count tags tag url name feed params after
   have=$(subscribed_feeds)
@@ -140,8 +143,7 @@ import_podcasts() {
       continue
     fi
     params=$(jq -cn --arg id "c:$feed" '{provider: "podcast", playlist: $id}')
-    if ! cliamp remote call --wait provider.favorite --params "$params" 2>/dev/null \
-        | jq -e '.job.state == "succeeded"' >/dev/null 2>&1; then
+    if ! cliamp remote call provider.favorite --params "$params" >/dev/null 2>&1; then
       echo "  ! $name: cliamp couldn't subscribe to $feed"
       failed=$((failed + 1))
       continue
@@ -154,7 +156,7 @@ import_podcasts() {
       count=$after
     else
       # It was there under another address: put it back as it was.
-      cliamp remote call --wait provider.favorite --params "$params" >/dev/null 2>&1 || true
+      cliamp remote call provider.favorite --params "$params" >/dev/null 2>&1 || true
       have=$(subscribed_feeds)
       count=$(grep -c . <<<"$have" || true)
       echo "  = $name (already subscribed)"

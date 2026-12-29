@@ -99,7 +99,9 @@ in the colors of the album cover.
 ## Install
 
 You need [Omarchy](https://omarchy.org) with shell plugins (built and tested on
-4.5) and [cliamp](https://github.com/bjarneo/cliamp), which does the playing.
+4.5) and [cliamp](https://github.com/bjarneo/cliamp) 3.0 or newer, which does
+the playing (`cliamp --version`; cliamp 2 speaks an older protocol, which this
+version of guiamp no longer reads).
 Everything else the plugin uses already comes with Omarchy: `curl` and
 ImageMagick for covers and their colors, `systemd-inhibit` and `gdbus` to pause
 before sleep, `notify-send`, `tmux` to keep cliamp playing in the background,
@@ -130,8 +132,8 @@ only) is set up from the player: see [Connecting Spotify](#connecting-spotify).
 - The playing track with a live visualizer. While a song plays, the lyric
   being sung takes the title's place. Press <kbd>T</kbd> in the player for
   titles only.
-- Click opens the player, right-click plays or pauses, middle-click skips,
-  scroll changes the volume.
+- Click opens the player, right-click hides or shows the text (the note and
+  visualizer stay), middle-click skips, scroll changes the volume.
 - While nothing plays the widget is only its note. A few seconds after a
   pause or the end of the queue the track's name folds away, and it comes
   back with the music. To keep the name in the bar while paused, set
@@ -172,9 +174,9 @@ player.
 | **SoundCloud** | tracks | trending and genre lists |
 | **Mixcloud** | shows and mixes | discover lists and recent shows |
 
-SoundCloud and Mixcloud need no account: add `[soundcloud]` or `[mixcloud]`
-with `enabled = true` to `~/.config/cliamp/config.toml` and restart cliamp.
-Other cliamp sources (Tidal, Qobuz, YouTube Music, Bandcamp, Navidrome,
+SoundCloud and Mixcloud need no account. Since cliamp 3 they come as cliamp
+plugins: install them with `cliamp plugins install` (see cliamp's plugin docs)
+and restart cliamp. Other cliamp sources (Tidal, Qobuz, YouTube Music, Bandcamp, Navidrome,
 Jellyfin, Plex, Emby, …) appear in the picker once you add them to cliamp, but
 haven't been tested.
 
@@ -189,6 +191,10 @@ haven't been tested.
 - **The queue** (<kbd>Q</kbd>) shows what's coming, with queued songs right
   under the playing one. Jump to a track, reorder or remove. It is a page of
   its own, one button away from the library (<kbd>Y</kbd>) and back.
+- **When something won't play** (no connection, a file that's gone, Spotify
+  refusing a track), a note at the bottom of the player says why in plain
+  words, with a button to try again; hover it for cliamp's own message. With
+  the player closed it comes as a notification.
 
 ## Podcasts and radio
 
@@ -375,7 +381,9 @@ bin/cliamp-session restart        # start cliamp afresh
 | Only the note, and the player says nothing is playing | Nothing is playing yet: open the player and search. If the lists stay empty, cliamp isn't running: check that `cliamp` and `tmux` are installed, then reopen the player |
 | No Spotify results or tracklist | cliamp isn't signed in to Spotify. Run `cliamp` and choose Spotify, or `cliamp spotify reset` to sign in again |
 | A source is missing from the picker | The picker lists the sources cliamp has set up. Add one with `cliamp setup`, then reopen the player |
+| Only Spotify in the picker, and nothing else loads | cliamp is older than 3.0: update it (`cliamp --version`) |
 | The bars in the bar stand still while music plays | cliamp is on a browse page, where it skips the visualizer. guiamp puts it back on the player within a few seconds, but not while cliamp is open in a terminal: there, press <kbd>Esc</kbd> until the player shows |
+| "Couldn't play …" | The note says why. The full message is in `~/.config/cliamp/cliamp.log` |
 | The cover doesn't flip | Only albums and podcast episodes have a back; radio and channels don't |
 | A change to the plugin's files doesn't show up | `omarchy restart shell` |
 

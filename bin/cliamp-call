@@ -1,0 +1,56 @@
+#!/bin/bash
+# A call to the running cliamp (remote-control protocol 3) with its result
+# on one line, for the widget to read.
+#
+#   cliamp-call METHOD [PARAMS]
+#   cliamp-call --pages MAX METHOD [PARAMS]
+#       a list read page by page (cliamp gives at most 500 items a call), up
+#       to MAX items: a line a page. PARAMS has no offset or limit then.
+#   cliamp-call --catalog N --pages MAX provider.playlists PARAMS
+#       loads the first N of the provider's catalog first (radio's popular
+#       stations, the podcast charts), then lists its playlists
+#
+# PARAMS is a JSON object. Nothing is printed, and the exit status is 1,
+# when the first call fails (cliamp's error goes to stderr).
+
+pages=0 catalog=0
+while [[ ${1:-} == --* ]]; do
+  case $1 in
+    --pages) pages=$2; shift 2 ;;
+    --catalog) catalog=$2; shift 2 ;;
+    *) echo "cliamp-call: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+method=${1:?cliamp-call: no method}
+params=${2:-'{}'}
+[[ $pages =~ ^[0-9]+$ && $catalog =~ ^[0-9]+$ ]] || { echo "cliamp-call: counts are numbers" >&2; exit 2; }
+
+# PARAMS with an offset and a limit put in.
+with_page() {
+  local rest=${params#\{}
+  if [[ -z ${rest//[[:space:]\}]/} ]]; then printf '{"offset":%d,"limit":%d}' "$1" "$2"
+  else printf '{"offset":%d,"limit":%d,%s' "$1" "$2" "$rest"
+  fi
+}
+# JSON never has a raw line break inside a string, so the pretty-printed
+# result folds onto one line as it is.
+call() { local out; out=$(cliamp remote call "$1" --params "$2") || return 1; printf '%s\n' "${out//$'\n'/}"; }
+
+if (( catalog > 0 )); then
+  cliamp remote call provider.catalog --params "$(with_page 0 $((catalog < 500 ? catalog : 500)))" >/dev/null 2>&1
+fi
+
+(( pages > 0 )) || { call "$method" "$params"; exit; }
+
+offset=0
+while (( offset < pages )); do
+  limit=$((pages - offset < 500 ? pages - offset : 500))
+  out=$(call "$method" "$(with_page "$offset" "$limit")") || { (( offset == 0 )) && exit 1; break; }
+  printf '%s\n' "$out"
+  # The next page's offset, absent on the last page. (A string's own quotes
+  # are escaped, so this can't match inside a title.)
+  next=$(grep -o '"next_offset": *[0-9]*' <<<"$out" | tail -n 1 | grep -o '[0-9]*$')
+  [[ -n $next ]] && (( next > offset )) || break
+  offset=$next
+done
+exit 0

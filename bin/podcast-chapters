@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""Extract podcast chapters for guiamp.
+
+Usage:
+  podcast-chapters <feed_url> <guid> <audio_url> <duration_secs> [title]
+
+Checks in order:
+  1. Podcasting 2.0 JSON chapters (<podcast:chapters>)
+  2. Podlove Simple Chapters (<psc:chapters>)
+  3. Embedded audio chapters via ffprobe (ID3 CHAP, MP4/M4A, Ogg)
+  4. Timestamps in episode description / show notes
+
+Outputs JSON to stdout:
+  {"source": "podcast2"|"psc"|"id3"|"description"|"none", "chapters": [...]}
+"""
+
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+USER_AGENT = "guiamp/1.0"
+FEED_MAX_BYTES = 12 * 1024 * 1024
+JSON_MAX_BYTES = 2 * 1024 * 1024
+HTTP_TIMEOUT = 8
+FFPROBE_TIMEOUT = 8
+MAX_CHAPTERS = 500
+MAX_TITLE = 200
+MAX_URL = 1000
+CACHE_MAX_ENTRIES = 80
+CACHE_TTL_OK = 30 * 24 * 3600
+CACHE_TTL_NONE = 6 * 3600
+
+
+def is_http_url(url: str) -> bool:
+    if not isinstance(url, str) or not url or len(url) > MAX_URL:
+        return False
+    p = urllib.parse.urlparse(url)
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
+def safe_url(url: str) -> str:
+    if isinstance(url, str):
+        url = url.strip()
+        if is_http_url(url):
+            return url
+    return ""
+
+
+def fetch_bytes(url: str, max_bytes: int) -> bytes:
+    if not is_http_url(url):
+        return b""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            return b""
+        return data
+
+
+def parse_timestamp(s: str):
+    """Parse HH:MM:SS(.mmm), MM:SS(.mmm), or raw seconds into float seconds."""
+    if s is None:
+        return None
+    s = str(s).strip()
+    if not s:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        val = float(s)
+        return val if val >= 0 else None
+    m = re.fullmatch(r"(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?(?:\.(\d{1,3}))?", s)
+    if not m:
+        return None
+    a, b, c, ms = m.groups()
+    frac = float("0." + ms) if ms else 0.0
+    if c is not None:
+        h, mn, sc = int(a), int(b), int(c)
+        if mn >= 60 or sc >= 60:
+            return None
+        return h * 3600 + mn * 60 + sc + frac
+    else:
+        mn, sc = int(a), int(b)
+        if sc >= 60:
+            return None
+        return mn * 60 + sc + frac
+
+
+def clean_title(t: str) -> str:
+    if not isinstance(t, str):
+        return ""
+    t = html.unescape(t)
+    t = re.sub(r"\s+", " ", t).strip()
+    # Strip leading/trailing separator punctuation left over after timestamp removal
+    t = re.sub(r"^[\s\-–—:|•·./\\\]\)]+", "", t)
+    t = re.sub(r"[\s\-–—:|•·]+$", "", t)
+    return t.strip()[:MAX_TITLE]
+
+
+def normalize_chapters(raw_chapters, duration: float):
+    """Sort, filter, deduplicate, and compute end times."""
+    out = []
+    for ch in raw_chapters:
+        if not isinstance(ch, dict):
+            continue
+        start = ch.get("start")
+        if start is None or not isinstance(start, (int, float)):
+            continue
+        if start < 0 or (duration > 0 and start >= duration):
+            continue
+        title = clean_title(ch.get("title", ""))
+        if not title:
+            continue
+        entry = {
+            "start": round(float(start), 3),
+            "title": title,
+            "img": safe_url(ch.get("img", "")),
+            "url": safe_url(ch.get("url", "")),
+        }
+        if isinstance(ch.get("end"), (int, float)) and ch["end"] > start:
+            entry["end"] = round(float(ch["end"]), 3)
+        out.append(entry)
+
+    out.sort(key=lambda x: x["start"])
+    deduped = []
+    for ch in out:
+        if deduped and abs(ch["start"] - deduped[-1]["start"]) < 0.5:
+            continue
+        deduped.append(ch)
+        if len(deduped) >= MAX_CHAPTERS:
+            break
+
+    for i, ch in enumerate(deduped):
+        if "end" not in ch or ch["end"] <= ch["start"]:
+            if i + 1 < len(deduped):
+                ch["end"] = deduped[i + 1]["start"]
+            elif duration > ch["start"]:
+                ch["end"] = round(float(duration), 3)
+            else:
+                ch["end"] = ch["start"]
+    return deduped
+
+
+def local_tag(tag: str) -> str:
+    if "}" in tag:
+        return tag.rsplit("}", 1)[1].lower()
+    return tag.lower()
+
+
+def find_rss_item(feed_bytes: bytes, guid: str, audio_url: str, title: str):
+    if not feed_bytes:
+        return None
+    try:
+        root = ET.fromstring(feed_bytes)
+    except ET.ParseError:
+        return None
+
+    items = root.findall(".//item")
+    if not items:
+        return None
+
+    guid_s = (guid or "").strip()
+    audio_s = (audio_url or "").strip()
+    title_s = re.sub(r"\s+", " ", html.unescape(title or "")).strip().lower()
+
+    if guid_s:
+        for it in items:
+            g = (it.findtext("guid") or "").strip()
+            if g == guid_s:
+                return it
+
+    if audio_s:
+        for it in items:
+            enc = it.find("enclosure")
+            if enc is not None and (enc.attrib.get("url") or "").strip() == audio_s:
+                return it
+
+    if title_s:
+        for it in items:
+            t = re.sub(r"\s+", " ", html.unescape(it.findtext("title") or "")).strip().lower()
+            if t == title_s:
+                return it
+
+    return None
+
+
+def extract_podcast2(item, duration: float):
+    chapters_url = ""
+    for child in item:
+        if local_tag(child.tag) == "chapters":
+            u = child.attrib.get("url", "").strip()
+            if is_http_url(u):
+                chapters_url = u
+                break
+    if not chapters_url:
+        return []
+    try:
+        raw = fetch_bytes(chapters_url, JSON_MAX_BYTES)
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return []
+    lst = data.get("chapters") if isinstance(data, dict) else None
+    if not isinstance(lst, list):
+        return []
+    out = []
+    for c in lst[:MAX_CHAPTERS]:
+        if not isinstance(c, dict):
+            continue
+        if c.get("toc") is False:
+            continue
+        start = c.get("startTime")
+        if isinstance(start, str):
+            start = parse_timestamp(start)
+        elif not isinstance(start, (int, float)):
+            continue
+        out.append({
+            "start": start,
+            "title": c.get("title", ""),
+            "img": c.get("img", ""),
+            "url": c.get("url", ""),
+        })
+    return normalize_chapters(out, duration)
+
+
+def extract_psc(item, duration: float):
+    out = []
+    for child in item:
+        if local_tag(child.tag) == "chapters" and "url" not in child.attrib:
+            for ch in child:
+                if local_tag(ch.tag) != "chapter":
+                    continue
+                start = parse_timestamp(ch.attrib.get("start", ""))
+                if start is None:
+                    continue
+                out.append({
+                    "start": start,
+                    "title": ch.attrib.get("title", ""),
+                    "img": ch.attrib.get("image", ""),
+                    "url": ch.attrib.get("href", ""),
+                })
+    return normalize_chapters(out, duration)
+
+
+def extract_ffprobe(audio_url: str, duration: float):
+    if not audio_url or not shutil.which("ffprobe"):
+        return []
+    if not (is_http_url(audio_url) or os.path.isfile(audio_url)):
+        return []
+    cmd = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_chapters"]
+    if is_http_url(audio_url):
+        cmd += ["-rw_timeout", str(FFPROBE_TIMEOUT * 1000000)]
+    cmd.append(audio_url)
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=FFPROBE_TIMEOUT,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        data = json.loads(proc.stdout)
+    except Exception:
+        return []
+    lst = data.get("chapters") if isinstance(data, dict) else None
+    if not isinstance(lst, list) or not lst:
+        return []
+    out = []
+    for c in lst[:MAX_CHAPTERS]:
+        if not isinstance(c, dict):
+            continue
+        try:
+            start = float(c.get("start_time"))
+        except (TypeError, ValueError):
+            continue
+        end = None
+        try:
+            end = float(c.get("end_time"))
+        except (TypeError, ValueError):
+            pass
+        tags = c.get("tags") if isinstance(c.get("tags"), dict) else {}
+        title = tags.get("title") or tags.get("TITLE") or ""
+        out.append({"start": start, "end": end, "title": title})
+    return normalize_chapters(out, duration)
+
+
+def html_to_lines(text: str):
+    if not text:
+        return []
+    # Preserve line boundaries across block/break HTML tags
+    text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+    text = re.sub(r"(?i)</(?:p|div|li|tr|h[1-6]|blockquote)>", "\n", text)
+    text = re.sub(r"(?i)<(?:p|div|li|h[1-6])(?:\s[^>]*)?>", "\n", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    lines = []
+    for ln in text.splitlines():
+        ln = re.sub(r"\s+", " ", ln).strip()
+        if ln:
+            lines.append(ln)
+    return lines
+
+
+# Matches timestamps like 00:00, 0:01:14, 1:23:45, optionally wrapped in () or []
+TS_CORE = r"(?:\d{1,2}:)?\d{1,2}:\d{2}"
+TS_TOKEN = re.compile(r"(?:^|(?<=[\s(\[•·\-–—]))[\(\[]?(" + TS_CORE + r")[\)\]]?(?=$|[\s\)\]\-–—:|.,])")
+
+
+def extract_description(item, duration: float):
+    texts = []
+    for child in item:
+        lt = local_tag(child.tag)
+        if lt in ("encoded", "description", "summary") and child.text:
+            texts.append(child.text)
+    if not texts:
+        return []
+    # Prefer the longest text (content:encoded is usually richer than description)
+    texts.sort(key=len, reverse=True)
+
+    for raw_text in texts:
+        lines = html_to_lines(raw_text)
+        # Strategy A: timestamp-first (including multiple timestamps on one line)
+        found = []
+        for ln in lines:
+            # Find all timestamp tokens on this line
+            matches = list(TS_TOKEN.finditer(ln))
+            if not matches:
+                continue
+            # Check if the line starts with a timestamp (allowing a bullet/dash before it)
+            prefix = ln[:matches[0].start()].strip(" \t•·-*")
+            if prefix == "":
+                # Handle range like "00:00 - 05:12 Intro": if two timestamps are separated only by a dash
+                idx = 0
+                while idx < len(matches):
+                    m = matches[idx]
+                    ts = parse_timestamp(m.group(1))
+                    seg_start = m.end()
+                    if idx + 1 < len(matches):
+                        between = ln[m.end():matches[idx + 1].start()].strip()
+                        if between in ("-", "–", "—", "to", "~"):
+                            # Range timestamp: skip the end timestamp, take text after it
+                            seg_start = matches[idx + 1].end()
+                            idx += 1
+                    seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(ln)
+                    title = clean_title(ln[seg_start:seg_end])
+                    if ts is not None and title:
+                        found.append({"start": ts, "title": title})
+                    idx += 1
+
+        chs = normalize_chapters(found, duration)
+        if len(chs) >= 2:
+            return chs
+
+        # Strategy B: title-first ("Intro - 00:00" or "Intro (00:00)")
+        found_b = []
+        for ln in lines:
+            matches = list(TS_TOKEN.finditer(ln))
+            if len(matches) != 1:
+                continue
+            m = matches[0]
+            after = ln[m.end():].strip(" \t)-–—:.")
+            before = clean_title(ln[:m.start()])
+            ts = parse_timestamp(m.group(1))
+            if ts is not None and before and not after:
+                found_b.append({"start": ts, "title": before})
+
+        chs_b = normalize_chapters(found_b, duration)
+        if len(chs_b) >= 2:
+            return chs_b
+
+    return []
+
+
+def cache_path() -> str:
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(state, "jok.guiamp", "chapters-cache.json")
+
+
+def load_cache(key: str):
+    path = cache_path()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            return None
+        at = float(entry.get("at", 0))
+        ttl = CACHE_TTL_OK if entry.get("chapters") else CACHE_TTL_NONE
+        if time.time() - at > ttl:
+            return None
+        return {"source": entry.get("source", "none"), "chapters": entry.get("chapters", [])}
+    except Exception:
+        return None
+
+
+def save_cache(key: str, result: dict):
+    path = cache_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = {}
+        if os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
+            except Exception:
+                data = {}
+        data[key] = {
+            "at": int(time.time()),
+            "source": result.get("source", "none"),
+            "chapters": result.get("chapters", []),
+        }
+        if len(data) > CACHE_MAX_ENTRIES:
+            ordered = sorted(data.items(), key=lambda kv: kv[1].get("at", 0) if isinstance(kv[1], dict) else 0)
+            data = dict(ordered[-CACHE_MAX_ENTRIES:])
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def main():
+    if len(sys.argv) < 5:
+        print(json.dumps({"source": "none", "chapters": []}))
+        return
+
+    feed_url = sys.argv[1].strip()
+    guid = sys.argv[2].strip()
+    audio_url = sys.argv[3].strip()
+    try:
+        duration = float(sys.argv[4])
+    except ValueError:
+        duration = 0.0
+    title = sys.argv[5].strip() if len(sys.argv) > 5 else ""
+
+    key = f"{feed_url}\0{guid or audio_url or title}"
+    cached = load_cache(key)
+    if cached is not None:
+        print(json.dumps(cached, ensure_ascii=False))
+        return
+
+    item = None
+    if is_http_url(feed_url):
+        try:
+            feed_bytes = fetch_bytes(feed_url, FEED_MAX_BYTES)
+            item = find_rss_item(feed_bytes, guid, audio_url, title)
+        except Exception:
+            item = None
+
+    result = {"source": "none", "chapters": []}
+
+    if item is not None:
+        chs = extract_podcast2(item, duration)
+        if chs:
+            result = {"source": "podcast2", "chapters": chs}
+
+    if not result["chapters"] and item is not None:
+        chs = extract_psc(item, duration)
+        if chs:
+            result = {"source": "psc", "chapters": chs}
+
+    if not result["chapters"] and audio_url:
+        chs = extract_ffprobe(audio_url, duration)
+        if chs:
+            result = {"source": "id3", "chapters": chs}
+
+    if not result["chapters"] and item is not None:
+        chs = extract_description(item, duration)
+        if chs:
+            result = {"source": "description", "chapters": chs}
+
+    save_cache(key, result)
+    print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
