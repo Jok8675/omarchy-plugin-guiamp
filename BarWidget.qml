@@ -45,10 +45,23 @@ BarWidget {
   // when it has none.
   readonly property bool stopped: !player || player.playbackState === MprisPlaybackState.Stopped
   property bool statusRead: false
+  property bool cliampReady: false
+  property int statusRetries: 0
   readonly property bool unloaded: stopped && statusRead && !nowTrack.path && !(trackIndex >= 0) && !(trackTotal > 0)
   readonly property var trackPlayer: unloaded ? null : player
   onStoppedChanged: refreshStatus()
-  onPlayerChanged: refreshSoon.restart()
+  onPlayerChanged: {
+    if (player) {
+      statusRetries = 0
+      sourcesRetries = 0
+      refreshSoon.restart()
+      if (!sourcesLoaded) sourcesRetry.restart()
+    } else {
+      cliampReady = false
+      statusSeekable = false
+      clearSeek()
+    }
+  }
 
   readonly property string title: trackPlayer ? showText(trackPlayer.trackTitle || "") : ""
   // cliamp's MPRIS metadata keeps any field a new track doesn't set: a radio
@@ -176,6 +189,8 @@ BarWidget {
   property bool popupOpen: false
   property real position: 0
   property real duration: 0
+  property bool statusSeekable: false
+  readonly property bool canSeekTrack: !isLive && ((!!player && player.canSeek) || statusSeekable)
   property bool shuffle: false
   property string repeatMode: "Off"
   property int year: 0
@@ -270,10 +285,18 @@ BarWidget {
     var q = s.queue && typeof s.queue === "object" ? s.queue : ({})
     var set = s.settings && typeof s.settings === "object" ? s.settings : ({})
     statusRead = true
-    position = Number(s.player.position) || 0
-    positionAt = Date.now()
+    statusRetries = 0
+    statusRetry.stop()
+    var justReady = !cliampReady
+    cliampReady = true
+    statusSeekable = s.player.seekable === true
+    var holdPos = seeking || Date.now() < seekHoldUntil
+    if (!holdPos) {
+      position = Number(s.player.position) || 0
+      positionAt = Date.now()
+    }
     duration = Number(s.player.duration) || 0
-    if (chapters.length > 0) updateChapter()
+    if (!holdPos && chapters.length > 0) updateChapter()
     shuffle = q.shuffle === true
     // off, all or one; shown as Off, All, One.
     var rp = String(q.repeat || "off")
@@ -293,6 +316,26 @@ BarWidget {
     if (openCheckDue) {
       openCheckDue = false
       browseIfIdle()
+    }
+    if (justReady) onCliampReady()
+  }
+
+  function onCliampReady() {
+    sourcesRetries = 0
+    loadSources()
+    if (popupOpen) {
+      loadSubs()
+      loadFavs()
+      if (listsOpen) {
+        if (listsTab === "queue" && !queueListProc.running) refreshQueue()
+        else if (listsTab === "playlists" && !openPlaylist && !playlistsProc.running) loadPlaylists()
+      } else if ((sourcesLoaded || sources.length > 1) && !playlistsProc.running) {
+        loadPlaylists()
+      }
+      if (hasPodcastSubs) ensureLatest()
+      wantLyrics()
+      wantChapters()
+      loadBack()
     }
   }
 
@@ -429,7 +472,14 @@ BarWidget {
       waitForEnd: true
       onStreamFinished: root.parseStatus(text)
     }
+    onExited: function(code) {
+      if (code !== 0 && !!root.player && !root.cliampReady && root.statusRetries < 10) {
+        root.statusRetries++
+        statusRetry.restart()
+      }
+    }
   }
+  Timer { id: statusRetry; interval: 500; onTriggered: if (!!root.player && !root.cliampReady) root.refreshStatus() }
 
   Timer {
     interval: 1000
@@ -566,6 +616,71 @@ BarWidget {
   property var sources: [{ key: "spotify", name: "Spotify", searchable: true, catalog: false }]
   property string pickedSource: "spotify"
   property bool sourcesLoaded: false
+  property bool userPickedSource: false
+  property int pendingSourceNumber: 0
+  property int sourcesRetries: 0
+  property string lastSavedSourcesJson: ""
+  function saveSourcesCache() {
+    var out = []
+    for (var i = 0; i < sources.length && out.length < 40; i++) {
+      var s = sources[i]
+      if (!s || typeof s.key !== "string" || !/^[a-z0-9_-]{1,32}$/.test(s.key)) continue
+      var e = {
+        key: s.key,
+        name: String(s.name || s.key).slice(0, 40),
+        searchable: s.searchable === true,
+        catalog: s.catalog === true,
+        albums: s.albums === true
+      }
+      if (s.setup === true) e.setup = true
+      out.push(e)
+    }
+    if (out.length === 0) return
+    var json = JSON.stringify(out)
+    if (json === lastSavedSourcesJson) return
+    lastSavedSourcesJson = json
+    Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/sources-cache.json"',
+      "sh", stateDir, json])
+  }
+  FileView {
+    id: sourcesCacheFile
+    path: root.stateDir + "/sources-cache.json"
+    printErrors: false
+    watchChanges: true
+    onFileChanged: reload()
+    onLoaded: {
+      try {
+        var list = JSON.parse(text())
+        if (!Array.isArray(list) || list.length === 0) return
+        var out = [], seen = {}
+        for (var i = 0; i < list.length && out.length < 40; i++) {
+          var p = list[i]
+          if (!p || typeof p.key !== "string" || !/^[a-z0-9_-]{1,32}$/.test(p.key) || seen[p.key]) continue
+          seen[p.key] = true
+          var s = {
+            key: p.key,
+            name: String(p.name || p.key).slice(0, 40),
+            searchable: p.searchable === true,
+            catalog: p.catalog === true,
+            albums: p.albums === true
+          }
+          if (p.setup === true) s.setup = true
+          out.push(s)
+        }
+        if (out.length === 0) return
+        root.lastSavedSourcesJson = JSON.stringify(out)
+        if (root.sourcesLoaded) return
+        root.sources = root.orderSources(out)
+        if (root.popupOpen && root.pendingSourceNumber > 0 && root.pendingSourceNumber <= root.shownSources.length) {
+          var pn = root.pendingSourceNumber
+          root.pendingSourceNumber = 0
+          root.pickSourceNumber(pn)
+        } else if (!root.listsOpen && !root.userPickedSource) {
+          root.pickedSource = root.firstShown()
+        }
+      } catch (e) {}
+    }
+  }
   // Sources hidden from the pickers (see "Edit sources" on the carousel),
   // kept in <stateDir>/hidden-sources.json. One always stays, and a hidden
   // one shows for as long as something has picked it (an import, an
@@ -623,7 +738,8 @@ BarWidget {
           if (typeof list[i] === "string" && /^[a-z0-9_-]{1,32}$/.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
         if (JSON.stringify(out) === JSON.stringify(root.hiddenSources)) return
         root.hiddenSources = out
-        if (root.sourcesLoaded && root.isHidden(root.pickedSource) && !root.listsOpen) root.pickedSource = root.firstShown()
+        if ((root.sourcesLoaded || root.sources.length > 1) && root.isHidden(root.pickedSource) && !root.listsOpen && !root.userPickedSource)
+          root.pickedSource = root.firstShown()
       } catch (e) {}
     }
   }
@@ -647,10 +763,12 @@ BarWidget {
     sourceOrder = list.map(function(s) { return s.key })
     sources = list
     sourceEditCursor = to
+    saveSourcesCache()
     Quickshell.execDetached(["sh", "-c", 'mkdir -p "$1" && printf "%s" "$2" > "$1/source-order.json"',
       "sh", stateDir, JSON.stringify(sourceOrder)])
   }
   FileView {
+    id: sourceOrderFile
     path: root.stateDir + "/source-order.json"
     printErrors: false
     // As with the hidden ones: every monitor's widget follows the file.
@@ -665,7 +783,10 @@ BarWidget {
           if (typeof list[i] === "string" && /^[a-z0-9_-]{1,32}$/.test(list[i]) && out.indexOf(list[i]) < 0) out.push(list[i])
         if (JSON.stringify(out) === JSON.stringify(root.sourceOrder)) return
         root.sourceOrder = out
-        if (root.sourcesLoaded) root.sources = root.orderSources(root.sources)
+        if (root.sourcesLoaded || root.sources.length > 1) {
+          root.sources = root.orderSources(root.sources)
+          if (!root.sourcesLoaded && !root.listsOpen && !root.userPickedSource) root.pickedSource = root.firstShown()
+        }
       } catch (e) {}
     }
   }
@@ -739,6 +860,8 @@ BarWidget {
   // Tab / Shift+Tab: the source after (or before) `current` in `list`.
   function cycleSource(list, current, dir) {
     if (list.length < 2) return
+    pendingSourceNumber = 0
+    userPickedSource = true
     var at = 0
     for (var i = 0; i < list.length; i++) if (list[i].key === current) at = i
     pickedSource = list[(at + dir + list.length) % list.length].key
@@ -752,8 +875,22 @@ BarWidget {
   }
   // The source with number n: switch to it and open Browse.
   function pickSourceNumber(n) {
+    if (n < 1 || n > 9) return
     var list = shownSources
-    if (n < 1 || n > list.length) return
+    if (n > list.length) {
+      // Cold open before provider.list has answered: remember the pick and
+      // switch as soon as the sources arrive.
+      if (!sourcesLoaded) {
+        pendingSourceNumber = n
+        closeSourcePopover()
+        listsTab = "playlists"
+        listsOpen = true
+        loadSources()
+      }
+      return
+    }
+    pendingSourceNumber = 0
+    userPickedSource = true
     var s = list[n - 1]
     pickedSource = s.key
     closeSourcePopover()
@@ -905,24 +1042,50 @@ BarWidget {
     // picking it offers to set it up (see setupNeed).
     if (first.length === 0 && rest.length > 0)
       rest.push({ key: "spotify", name: "Spotify", searchable: true, catalog: false, albums: false, setup: true })
-    if (first.length + rest.length > 0) sources = orderSources(first.concat(rest))
+    if (first.length + rest.length > 0) {
+      sources = orderSources(first.concat(rest))
+      saveSourcesCache()
+    }
     // The picker starts on what's playing, and doesn't start on a source
     // cliamp doesn't have.
     var firstLoad = !sourcesLoaded
+    var prevSource = pickedSource
     sourcesLoaded = true
-    var playing = playingSource !== "" && findSource(playingSource) && !isHidden(playingSource) ? playingSource : ""
-    var cur = findSource(pickedSource)
-    if (firstLoad && playing !== "" && !listsOpen) pickedSource = playing
-    else if (!cur || (firstLoad && (playing === "" || cur.setup || isHidden(pickedSource)))) pickedSource = firstShown()
+    sourcesRetries = 0
+    sourcesRetry.stop()
+    if (popupOpen && pendingSourceNumber > 0) {
+      var pn = pendingSourceNumber
+      pendingSourceNumber = 0
+      pickSourceNumber(pn)
+    } else {
+      var playing = playingSource !== "" && findSource(playingSource) && !isHidden(playingSource) ? playingSource : ""
+      var cur = findSource(pickedSource)
+      if (!cur) pickedSource = firstShown()
+      else if (firstLoad && !userPickedSource) {
+        if (playing !== "" && !listsOpen) pickedSource = playing
+        else if (playing === "" || cur.setup || isHidden(pickedSource)) pickedSource = firstShown()
+      }
+    }
     // Stars and Subscribe buttons need these before they are first shown.
     loadSubs()
     loadFavs()
+    if (popupOpen) {
+      if (listsOpen && listsTab === "playlists" && !openPlaylist && pickedSource === prevSource && !playlistsProc.running) loadPlaylists()
+      if (podLatestView) ensureLatest()
+    }
   }
   Process {
     id: sourcesProc
     command: ["cliamp", "remote", "call", "provider.list"]
     stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.takeSources(text) }
+    onExited: function(code) {
+      if (code !== 0 && !root.sourcesLoaded && (root.popupOpen || !!root.player) && root.sourcesRetries < 20) {
+        root.sourcesRetries++
+        sourcesRetry.restart()
+      }
+    }
   }
+  Timer { id: sourcesRetry; interval: 500; onTriggered: if (!root.sourcesLoaded && (root.popupOpen || !!root.player)) root.loadSources() }
 
   // Where the playing track came from: Spotify by its path; otherwise by
   // what `cliamp status` says about it (a podcast feed, a radio station, the
@@ -1596,18 +1759,22 @@ BarWidget {
     onFileChanged: reload()
     onLoaded: {
       try {
-        var list = JSON.parse(text()), out = {}
+        var list = JSON.parse(text()), out = {}, subs = {}
         if (!Array.isArray(list)) return
         for (var i = 0; i < list.length && i < 2000; i++) {
           var e = list[i]
-          if (!e || typeof e.feed_url !== "string" || typeof e.artwork !== "string") continue
+          if (!e || typeof e.feed_url !== "string") continue
+          var feed = e.feed_url
+          if (feed.length <= 1024 && /^https?:\/\/\S+$/.test(feed)) subs[root.feedKey(feed)] = feed
+          if (typeof e.artwork !== "string") continue
           var art = e.artwork
           if (art.length > 1024 || !/^https:\/\/[^\s"'<>\\]+$/.test(art)) continue
           // The directory's image host scales to any size asked for: ask
           // for a tile's worth, not the 600 px original.
-          out[root.feedKey(e.feed_url)] = art.replace(/\/\d{2,4}x\d{2,4}bb(\.[a-z]{3,4})$/, "/300x300bb$1")
+          out[root.feedKey(feed)] = art.replace(/\/\d{2,4}x\d{2,4}bb(\.[a-z]{3,4})$/, "/300x300bb$1")
         }
         root.podArt = out
+        if (Object.keys(subs).length > 0 && Object.keys(root.podcastSubs).length === 0) root.podcastSubs = subs
       } catch (err) {}
     }
   }
@@ -2389,6 +2556,8 @@ BarWidget {
   function showImport() {
     popupOpen = true
     Qt.callLater(function() {
+      root.pendingSourceNumber = 0
+      root.userPickedSource = true
       root.pickedSource = "podcast"
       root.openPlaylist = null
       root.listsTab = "playlists"
@@ -2730,6 +2899,7 @@ BarWidget {
   }
 
   function estimatedPosition() {
+    if (seeking) return position
     return position + (isPlaying && positionAt > 0 ? (Date.now() - positionAt) / 1000 : 0)
   }
 
@@ -2871,17 +3041,17 @@ BarWidget {
     if (!hasChapters) { if (player) player.previous(); return }
     var t = estimatedPosition()
     var i = chapterIndex >= 0 ? chapterIndex : chapterAt(t)
-    if (i < 0) { seekTo(chapters[0].start); return }
+    if (i < 0) { seekTo(chapters[0].start, 220); return }
     // More than 3 s into the chapter: restart it; otherwise go to the previous one.
-    if (t - chapters[i].start > 3) seekTo(chapters[i].start)
-    else if (i > 0) seekTo(chapters[i - 1].start)
-    else seekTo(chapters[0].start)
+    if (t - chapters[i].start > 3) seekTo(chapters[i].start, 220)
+    else if (i > 0) seekTo(chapters[i - 1].start, 220)
+    else seekTo(chapters[0].start, 220)
   }
 
   function nextChapter() {
     if (!hasChapters) { if (player) player.next(); return }
     var i = chapterIndex >= 0 ? chapterIndex : chapterAt(estimatedPosition())
-    if (i + 1 < chapters.length) seekTo(chapters[i + 1].start)
+    if (i + 1 < chapters.length) seekTo(chapters[i + 1].start, 220)
     else if (player && player.canGoNext) player.next()
   }
 
@@ -2889,6 +3059,9 @@ BarWidget {
     popupOpenedAt = popupOpen ? Date.now() : 0
     if (popupOpen) {
       ensureCliamp()
+      sourcesRetries = 0
+      statusRetries = 0
+      pendingSourceNumber = 0
       // Not asked about the desktop shortcuts yet: see whether they're there.
       if (keysAnswer === "" && !bindsProc.running) bindsProc.running = true
       loadSources()
@@ -2902,7 +3075,7 @@ BarWidget {
       loadBack()   // album tracklist: the footer's "Track n of m", and a ready back cover
       // Silently pre-warm stale caches so Browse and Latest episodes are hot
       // before the user even switches to them.
-      if (sourcesLoaded) loadPlaylists()
+      if (sourcesLoaded || sources.length > 1) loadPlaylists()
       if (hasPodcastSubs) ensureLatest()
       if (!openingToSearch) {
         openCheckDue = true
@@ -2910,6 +3083,8 @@ BarWidget {
       }
     }
     else {
+      pendingSourceNumber = 0
+      if (!player) sourcesRetry.stop()
       openCheckDue = false
       flipped = false
       lyricsOpen = false
@@ -2962,6 +3137,7 @@ BarWidget {
   // A new track: read it from cliamp (see nowFresh), dropdown open or not,
   // so the bar's colors and tooltip follow it too.
   onCurrentPathChanged: {
+    clearSeek()
     staleTries = 0
     refreshStatus()
     sweepSoon.restart()
@@ -3128,18 +3304,128 @@ BarWidget {
   onBackCursorChanged: if (backCursor >= 0) trackList.positionViewAtIndex(backCursor, ListView.Contain)
   onChapterCursorChanged: if (chapterCursor >= 0) chaptersList.positionViewAtIndex(chapterCursor, ListView.Contain)
 
-  // Jump to an absolute point in the song (a clicked lyric line or chapter).
-  function seekTo(secs) {
-    if (!player || !player.canSeek) return
-    player.position = secs
-    position = secs
+  // Coalesced seek controller: updates the UI immediately on every arrow tap,
+  // chapter jump, or scrub, debounces bursts into a single player.seek IPC
+  // call, and holds position against stale 1 s status polls until cliamp lands.
+  property real seekTarget: -1
+  property bool seekQueued: false
+  property real seekHoldUntil: 0
+  property string seekPath: ""
+  property bool seekSlow: false
+  readonly property bool seeking: seekTarget >= 0 && (seekDebounce.running || seekProc.running)
+
+  function clampSeek(secs) {
+    var s = Number(secs)
+    if (!isFinite(s) || s < 0) s = 0
+    if (duration > 1 && s > duration - 1) s = duration - 1
+    else if (duration > 0 && s > duration) s = duration
+    return Math.round(s * 100) / 100
+  }
+
+  function clearSeek() {
+    seekDebounce.stop()
+    seekSlowTimer.stop()
+    seekTarget = -1
+    seekQueued = false
+    seekHoldUntil = 0
+    seekPath = ""
+    seekSlow = false
+  }
+
+  function dispatchSeek() {
+    if (seekTarget < 0 || !seekQueued) return
+    if (seekProc.running) return
+    seekQueued = false
+    var target = seekTarget
+    seekProc.forPath = seekPath
+    seekProc.forTarget = target
+    seekProc.command = ["cliamp", "remote", "call", "player.seek", "--params", JSON.stringify({ position: target })]
+    seekProc.running = true
+    seekSlowTimer.restart()
+  }
+
+  function takeSeekResult(raw, forPath) {
+    if (forPath !== "" && currentPath !== "" && forPath !== currentPath) return
+    if (seekQueued || seekDebounce.running) return
+    try {
+      var r = cleanJson(JSON.parse(String(raw || "")))
+      var st = r && r.state && typeof r.state === "object" ? r.state : r
+      if (st && st.player && typeof st.player === "object" && isFinite(Number(st.player.position))) {
+        position = Number(st.player.position)
+        positionAt = Date.now()
+        if (isFinite(Number(st.player.duration)) && Number(st.player.duration) > 0) duration = Number(st.player.duration)
+        updateLyric()
+        updateChapter()
+      }
+    } catch (e) {}
+  }
+
+  Timer {
+    id: seekDebounce
+    interval: 280
+    onTriggered: root.dispatchSeek()
+  }
+  Timer {
+    id: seekSlowTimer
+    interval: 250
+    onTriggered: if (seekProc.running) root.seekSlow = true
+  }
+  Process {
+    id: seekProc
+    property string forPath: ""
+    property real forTarget: -1
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.takeSeekResult(text, seekProc.forPath) }
+    onExited: function(code) {
+      seekSlowTimer.stop()
+      root.seekSlow = false
+      var stale = forPath !== "" && root.currentPath !== "" && forPath !== root.currentPath
+      if (stale) {
+        if (!root.seekQueued && !seekDebounce.running) root.clearSeek()
+        return
+      }
+      if (root.seekQueued) {
+        if (!seekDebounce.running) root.dispatchSeek()
+        return
+      }
+      if (seekDebounce.running) return
+      root.seekTarget = -1
+      if (code === 0) {
+        root.seekHoldUntil = Date.now() + 400
+      } else {
+        root.seekHoldUntil = 0
+        root.refreshStatus()
+      }
+    }
+  }
+
+  // Jump to an absolute point in the song (a clicked lyric line, chapter, or scrub).
+  function seekTo(secs, debounceMs) {
+    if (!canSeekTrack) return
+    var target = clampSeek(secs)
+    seekTarget = target
+    seekPath = currentPath
+    seekQueued = true
+    position = target
     positionAt = Date.now()
     updateLyric()
     updateChapter()
-    refreshSoon.restart()
+    var delay = Number(debounceMs) || 0
+    if (delay > 0) {
+      seekDebounce.interval = delay
+      seekDebounce.restart()
+    } else {
+      seekDebounce.stop()
+      dispatchSeek()
+    }
   }
 
   function seekBy(secs) {
+    if (!canSeekTrack) return
+    if (duration > 0) {
+      var base = seekTarget >= 0 ? seekTarget : estimatedPosition()
+      seekTo(base + secs, 280)
+      return
+    }
     Quickshell.execDetached(["cliamp", "seek", "--", String(secs)])
     refreshSoon.restart()
   }
@@ -3236,6 +3522,8 @@ BarWidget {
         sourcePopoverCursor = (Math.max(sourcePopoverCursor, 0) - 1 + scount) % scount
       else if ((k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) && sourcePopoverCursor >= 0 && sourcePopoverCursor < scount) {
         if (!e.isAutoRepeat) {
+          pendingSourceNumber = 0
+          userPickedSource = true
           pickedSource = shownSources[sourcePopoverCursor].key
           closeSourcePopover()
         }
@@ -4037,6 +4325,8 @@ BarWidget {
     // A podcast episode: its show's episodes, found by the episode's feed.
     if (playingSource === "podcast") {
       if (podcastFeed === "") return
+      pendingSourceNumber = 0
+      userPickedSource = true
       pickedSource = "podcast"
       openSearch()
       searchField.text = album.slice(0, 200)
@@ -4044,6 +4334,8 @@ BarWidget {
       Qt.callLater(function() { root.openBrowse(show) })
       return
     }
+    pendingSourceNumber = 0
+    userPickedSource = true
     pickedSource = "spotify"
     openSearch()
     searchField.text = (album + " " + primaryArtist(artist)).slice(0, 200)
@@ -4068,6 +4360,8 @@ BarWidget {
   // backing out lands on results for them.
   function searchArtist(name) {
     if (!name) return
+    pendingSourceNumber = 0
+    userPickedSource = true
     pickedSource = "spotify"
     openSearch()
     searchField.text = name
@@ -4964,7 +5258,7 @@ BarWidget {
   readonly property string coverSource: artFile !== "" && artFileUrl === artUrl ? "file://" + artFile : artUrl
 
   onArtUrlChanged: fetchArt()
-  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); barTextFile.reload(); progressFile.reload(); podFile.reload(); keysAnswerFile.reload(); hiddenFile.reload(); podSubsFile.reload() }
+  Component.onCompleted: { fetchArt(); refreshStatus(); loadSources(); recentFile.reload(); myStationsFile.reload(); colorFile.reload(); barLyricsFile.reload(); barTextFile.reload(); progressFile.reload(); podFile.reload(); keysAnswerFile.reload(); hiddenFile.reload(); sourceOrderFile.reload(); sourcesCacheFile.reload(); playlistsCacheFile.reload(); latestCacheFile.reload(); podSubsFile.reload() }
 
   function fetchArt() {
     var url = String(artUrl || "")
@@ -5728,6 +6022,8 @@ BarWidget {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
                   onClicked: {
+                    root.pendingSourceNumber = 0
+                    root.userPickedSource = true
                     root.pickedSource = srow.modelData.key
                     root.closeSourcePopover()
                   }
@@ -7027,15 +7323,8 @@ BarWidget {
             trackColor: root.fgFill(Style.selectedFillAlpha)
             fillColor: root.themeSpot
             knobColor: root.themeFg
-            enabled: !!root.player && root.player.canSeek
-            onReleased: function(v) {
-              if (!root.player) return
-              root.player.position = v
-              root.position = v
-              root.positionAt = Date.now()
-              root.updateChapter()
-              refreshSoon.restart()
-            }
+            enabled: root.canSeekTrack
+            onReleased: function(v) { root.seekTo(v) }
           }
 
           // Chapter boundary ticks along the progress track.
@@ -7089,12 +7378,36 @@ BarWidget {
         Item {
           width: parent.width
           height: elapsed.implicitHeight
-          Label {
-            id: elapsed
+          Row {
             anchors.left: parent.left
-            text: root.clock(progressSlider.dragging ? progressSlider.liveValue : root.position)
-            font.pixelSize: Style.font.caption
-            opacity: progressSlider.dragging ? 0.95 : 0.6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(4)
+            Label {
+              id: elapsed
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.clock(progressSlider.dragging ? progressSlider.liveValue : root.position)
+              font.pixelSize: Style.font.caption
+              color: root.seeking ? root.themeAccent : root.themeFg
+              opacity: progressSlider.dragging || root.seeking ? 0.95 : 0.6
+            }
+            Label {
+              id: seekSpin
+              anchors.verticalCenter: parent.verticalCenter
+              visible: root.seekSlow
+              text: String.fromCodePoint(0xF0453)
+              font.pixelSize: Style.font.caption
+              color: root.themeAccent
+              opacity: 0.85
+              rotation: 0
+              NumberAnimation on rotation {
+                from: 0
+                to: 360
+                duration: Style.duration(900)
+                loops: Animation.Infinite
+                running: root.seekSlow && root.popupOpen && !Style.reduceMotion
+                onRunningChanged: if (!running) seekSpin.rotation = 0
+              }
+            }
           }
           Label {
             anchors.right: parent.right
@@ -7966,7 +8279,7 @@ BarWidget {
               id: cmouse
               anchors.fill: parent
               hoverEnabled: true
-              enabled: !!root.player && root.player.canSeek
+              enabled: root.canSeekTrack
               cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
               onClicked: root.seekTo(crow.modelData.start)
             }
