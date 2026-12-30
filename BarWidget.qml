@@ -1415,11 +1415,11 @@ BarWidget {
   function activateListRow(i) {
     if (listsTab === "queue") { if (i >= 0) playQueueRow(i); return }
     // An episode plays on its own; anything else plays its list from there.
-    if (showOpen) { if (i >= 0 && i < plShown.length) playOnly(plShown[i]); return }
+    if (showOpen) { if (i >= 0 && i < plShown.length) { playOnly(plShown[i]); showPlayer() } return }
     if (openPlaylist) { playPlaylist(openPlaylist, Math.max(0, i)); return }
     if (podLatestView) {
       if (i === 0) { podShowsOpen = true; return }
-      if (i >= 1 && i - 1 < latestShown.length) playOnly(latestShown[i - 1])
+      if (i >= 1 && i - 1 < latestShown.length) { playOnly(latestShown[i - 1]); showPlayer() }
       return
     }
     if (i >= 0 && i < visiblePlaylists.length) openPlaylistTracks(visiblePlaylists[i])
@@ -1456,6 +1456,7 @@ BarWidget {
     if (row.waiting && row.first) runOps([["player.next", {}]])
     else Quickshell.execDetached(["cliamp", "remote", "call", "queue.play", "--params", JSON.stringify({ index: row.at })])
     if (!row.waiting) setQueue(queueTracks, row.at, true)
+    showPlayer()
     refreshSoon.restart()
     queueRefreshSoon.restart()
   }
@@ -2181,7 +2182,7 @@ BarWidget {
       var url = pl.id.slice(2)
       var st = myStations.filter(function(x) { return x.url === url })[0]
       if (st) playMyStation(st)
-      listsOpen = false
+      showPlayer()
       return
     }
     // Every show's newest episodes: what was read last time, at once, and
@@ -2237,7 +2238,6 @@ BarWidget {
       var pl = openPlaylist
       openPlaylist = null
       playPlaylist(pl, 0)
-      listsOpen = false
       return
     }
     playlistLoaded = list.length
@@ -2252,7 +2252,7 @@ BarWidget {
 
   // The playlist replaces the queue and plays from track `index`, so
   // skipping carries on through the playlist. Songs waiting to play next
-  // are kept. Shows the queue after.
+  // are kept. Returns to the player after.
   function playPlaylist(pl, index) {
     if (!pl) return
     var load = loadOp(pl.isAlbum ? { provider: pl.provider, album: pl.albumId }
@@ -2263,7 +2263,7 @@ BarWidget {
     queuePlaced = false
     queueState = "loading"
     setQueue([], -1, false)
-    listsTab = "queue"
+    showPlayer()
     refreshSoon.restart()
     playlistLoadedRefresh.restart()
     queueRefresh.restart()
@@ -4273,15 +4273,21 @@ BarWidget {
   readonly property bool albumBrowsable: album !== ""
     && (playingSource === "podcast" || (hasSpotify && (playingSource === "spotify" || playingSource === "")))
 
-  // After a song is picked from search, back to the player.
-  function finishSearch() {
-    rememberSearch(searchQuery)
-    closeSearch()
+  // After starting a track, episode, station, or playlist, back to the player.
+  function showPlayer() {
+    openCheckDue = false
     listsOpen = false
     escCatcher.forceActiveFocus()
     // The next cover change comes from this pick: flip to it.
     pendingCoverFlip = true
     coverFlipExpiry.restart()
+  }
+
+  // After a song is picked from search, back to the player.
+  function finishSearch() {
+    rememberSearch(searchQuery)
+    closeSearch()
+    showPlayer()
   }
 
   // ---- cover swap flip ------------------------------------------------------
